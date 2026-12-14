@@ -2,9 +2,24 @@
 // src/app/(interno)/solicitudes/nueva/_components/NuevaSolicitudClient.tsx
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import {
+  addDays,
+  addMonths,
+  differenceInCalendarDays,
+  endOfMonth,
+  endOfWeek,
+  format,
+  startOfMonth,
+  startOfWeek,
+} from 'date-fns'
+import { es } from 'date-fns/locale'
 import type { Area, Farmacia } from '@/types/database'
 import { guardarSolicitudAction } from '../../actions'
 import InsumoSearchSelect from '@/app/(interno)/_components/InsumoSearchSelect'
+import DatePickerInput, {
+  parseLocalDate,
+  toIsoDate,
+} from '@/app/(interno)/_components/DatePickerInput'
 
 interface MaterialOption {
   id: string
@@ -13,10 +28,6 @@ interface MaterialOption {
   categoria?: { nombre: string } | null
   unidad_medida?: { nombre: string; abreviatura: string | null } | null
   precio_unitario: number
-}
-
-interface StockMapEntry {
-  cantidad: number
 }
 
 interface SolicitudItemRow {
@@ -67,6 +78,67 @@ export default function NuevaSolicitudClient({
       : [{ material_id: '', cantidad: 1, observaciones: '' }]
   )
 
+  function handlePeriodoInicioChange(newInicio: string) {
+    setPeriodoInicio(newInicio)
+    if (!newInicio) return
+    const start = parseLocalDate(newInicio)
+    if (!start) return
+    // Si no hay fecha de fin o quedó antes de la nueva fecha de inicio, sugerir automáticamente el fin del periodo
+    if (!periodoFin || periodoFin < newInicio) {
+      const suggestedEnd =
+        tipo === 'mensual' ? endOfMonth(start) : addDays(start, 6)
+      setPeriodoFin(toIsoDate(suggestedEnd))
+    }
+  }
+
+  function applyQuickRange(preset: 'esta_semana' | 'proxima_semana' | '7_dias' | 'este_mes' | 'proximo_mes' | '30_dias') {
+    const now = new Date()
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    let start: Date
+    let end: Date
+
+    switch (preset) {
+      case 'esta_semana':
+        start = startOfWeek(today, { weekStartsOn: 1 })
+        end = endOfWeek(today, { weekStartsOn: 1 })
+        break
+      case 'proxima_semana': {
+        const nextMon = addDays(startOfWeek(today, { weekStartsOn: 1 }), 7)
+        start = nextMon
+        end = addDays(nextMon, 6)
+        break
+      }
+      case '7_dias':
+        start = today
+        end = addDays(today, 6)
+        break
+      case 'este_mes':
+        start = startOfMonth(today)
+        end = endOfMonth(today)
+        break
+      case 'proximo_mes': {
+        const nextM = addMonths(today, 1)
+        start = startOfMonth(nextM)
+        end = endOfMonth(nextM)
+        break
+      }
+      case '30_dias':
+        start = today
+        end = addDays(today, 29)
+        break
+    }
+
+    setPeriodoInicio(toIsoDate(start))
+    setPeriodoFin(toIsoDate(end))
+  }
+
+  const parsedInicio = parseLocalDate(periodoInicio)
+  const parsedFin = parseLocalDate(periodoFin)
+  const diasSeleccionados =
+    parsedInicio && parsedFin && parsedFin >= parsedInicio
+      ? differenceInCalendarDays(parsedFin, parsedInicio) + 1
+      : null
+
   function addItem() {
     setItems([...items, { material_id: '', cantidad: 1, observaciones: '' }])
   }
@@ -75,7 +147,11 @@ export default function NuevaSolicitudClient({
     setItems(items.filter((_, i) => i !== index))
   }
 
-  function updateItem(index: number, field: keyof SolicitudItemRow, value: any) {
+  function updateItem<K extends keyof SolicitudItemRow>(
+    index: number,
+    field: K,
+    value: SolicitudItemRow[K]
+  ) {
     const next = [...items]
     next[index] = { ...next[index], [field]: value }
     setItems(next)
@@ -94,6 +170,10 @@ export default function NuevaSolicitudClient({
     }
     if (tipo !== 'puntual' && (!periodoInicio || !periodoFin)) {
       setError('Las solicitudes semanales o mensuales requieren especificar fecha de inicio y fin')
+      return
+    }
+    if (tipo !== 'puntual' && periodoFin < periodoInicio) {
+      setError('La fecha de fin no puede ser anterior a la fecha de inicio')
       return
     }
 
@@ -190,7 +270,7 @@ export default function NuevaSolicitudClient({
             </label>
             <select
               value={tipo}
-              onChange={(e) => setTipo(e.target.value as any)}
+              onChange={(e) => setTipo(e.target.value as 'puntual' | 'semanal' | 'mensual')}
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-sky-500/40"
             >
               <option value="puntual">Puntual / Inmediato (Para el día)</option>
@@ -205,7 +285,7 @@ export default function NuevaSolicitudClient({
             </label>
             <select
               value={prioridad}
-              onChange={(e) => setPrioridad(e.target.value as any)}
+              onChange={(e) => setPrioridad(e.target.value as 'normal' | 'urgente')}
               className={`w-full px-3 py-2 bg-slate-950 border rounded-xl text-sm font-medium focus:outline-none focus:ring-2 ${
                 prioridad === 'urgente'
                   ? 'border-red-500/50 text-red-400 focus:ring-red-500/40'
@@ -219,32 +299,109 @@ export default function NuevaSolicitudClient({
         </div>
 
         {tipo !== 'puntual' && (
-          <div className="p-4 bg-sky-500/5 border border-sky-500/20 rounded-xl space-y-3">
-            <p className="text-xs text-sky-400 font-medium">
-              📅 Especifica el rango de fechas para el cual se requieren estos insumos:
-            </p>
+          <div className="p-4 bg-sky-500/5 border border-sky-500/20 rounded-xl space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p className="text-xs text-sky-400 font-medium">
+                📅 Selecciona el rango de fechas para el cual se requieren estos insumos:
+              </p>
+
+              {/* Atajos rápidos de 1 clic */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {tipo === 'semanal' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickRange('esta_semana')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-colors"
+                    >
+                      Esta semana
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickRange('proxima_semana')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-colors"
+                    >
+                      Próxima semana
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickRange('7_dias')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
+                    >
+                      7 días desde hoy
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickRange('este_mes')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-colors"
+                    >
+                      Este mes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickRange('proximo_mes')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition-colors"
+                    >
+                      Próximo mes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyQuickRange('30_dias')}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
+                    >
+                      30 días desde hoy
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Fecha de Inicio</label>
-                <input
-                  type="date"
+                <label className="block text-xs text-slate-300 font-medium mb-1">
+                  Fecha de Inicio <span className="text-red-400">*</span>
+                </label>
+                <DatePickerInput
+                  id="periodo-inicio"
                   value={periodoInicio}
-                  onChange={(e) => setPeriodoInicio(e.target.value)}
-                  required
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white"
+                  onChange={handlePeriodoInicioChange}
+                  placeholder="Seleccionar fecha de inicio..."
+                  rangeStart={periodoInicio}
+                  rangeEnd={periodoFin}
+                  align="left"
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400 mb-1">Fecha de Fin</label>
-                <input
-                  type="date"
+                <label className="block text-xs text-slate-300 font-medium mb-1">
+                  Fecha de Fin <span className="text-red-400">*</span>
+                </label>
+                <DatePickerInput
+                  id="periodo-fin"
                   value={periodoFin}
-                  onChange={(e) => setPeriodoFin(e.target.value)}
-                  required
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-sm text-white"
+                  onChange={setPeriodoFin}
+                  placeholder="Seleccionar fecha de fin..."
+                  min={periodoInicio || undefined}
+                  rangeStart={periodoInicio}
+                  rangeEnd={periodoFin}
+                  align="right"
                 />
               </div>
             </div>
+
+            {diasSeleccionados !== null && parsedInicio && parsedFin && (
+              <div className="flex items-center gap-2 text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 px-3 py-1.5 rounded-lg w-fit">
+                <span>✓</span>
+                <span>
+                  Periodo de <strong>{diasSeleccionados} {diasSeleccionados === 1 ? 'día' : 'días'}</strong>:{' '}
+                  <span className="capitalize">{format(parsedInicio, "dd MMM yyyy", { locale: es })}</span>
+                  {' → '}
+                  <span className="capitalize">{format(parsedFin, "dd MMM yyyy", { locale: es })}</span>
+                </span>
+              </div>
+            )}
           </div>
         )}
 
