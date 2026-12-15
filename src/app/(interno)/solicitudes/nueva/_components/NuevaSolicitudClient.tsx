@@ -41,6 +41,7 @@ interface Props {
   farmacias: Farmacia[]
   materials: MaterialOption[]
   stockMap: Record<string, Record<string, number>> // farmacia_id -> { material_id: cantidad }
+  hiddenAgotadosMap?: Record<string, string[]> // farmacia_id -> material_id[] marcados "solo hasta agotar" ya en 0
   initialData?: {
     area_id?: string
     farmacia_id?: string
@@ -58,6 +59,7 @@ export default function NuevaSolicitudClient({
   farmacias,
   materials,
   stockMap,
+  hiddenAgotadosMap,
   initialData,
 }: Props) {
   const router = useRouter()
@@ -131,6 +133,14 @@ export default function NuevaSolicitudClient({
     setPeriodoInicio(toIsoDate(start))
     setPeriodoFin(toIsoDate(end))
   }
+
+  const hiddenIdsForFarmacia = new Set(
+    farmaciaId && hiddenAgotadosMap ? hiddenAgotadosMap[farmaciaId] || [] : []
+  )
+  const availableMaterials =
+    hiddenIdsForFarmacia.size > 0
+      ? materials.filter((m) => !hiddenIdsForFarmacia.has(m.id))
+      : materials
 
   const parsedInicio = parseLocalDate(periodoInicio)
   const parsedFin = parseLocalDate(periodoFin)
@@ -460,7 +470,7 @@ export default function NuevaSolicitudClient({
                     Insumo <span className="text-red-400">*</span>
                   </label>
                   <InsumoSearchSelect
-                    materials={materials}
+                    materials={availableMaterials}
                     value={item.material_id}
                     onChange={(matId) => updateItem(idx, 'material_id', matId)}
                     stockMap={farmaciaId ? stockMap[farmaciaId] : undefined}

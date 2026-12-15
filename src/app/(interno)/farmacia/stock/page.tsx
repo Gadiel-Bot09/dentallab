@@ -168,6 +168,7 @@ export default async function StockFarmaciaPage({ searchParams }: PageProps) {
       stock_minimo: s ? Number(s.stock_minimo) : 0,
       stock_maximo: s && s.stock_maximo != null ? Number(s.stock_maximo) : null,
       costo_promedio: s ? Number(s.costo_promedio) : Number(m.precio_unitario || 0),
+      solo_agotar_existencia: Boolean(s?.solo_agotar_existencia),
       lotes_activos: lotInfo?.lotes_activos ?? 0,
       lotes_cuarentena: lotInfo?.lotes_cuarentena ?? 0,
       proximo_vencimiento: lotInfo?.proximo_vencimiento ?? null,
@@ -180,6 +181,10 @@ export default async function StockFarmaciaPage({ searchParams }: PageProps) {
     'farmacia.ajustar_stock',
     'farmacia.lotes_gestionar',
   ])
+
+  const userCanInventarioInicial =
+    ctx.isAdmin ||
+    ctx.canAny(['farmacia.inventario_inicial', 'farmacia.recepcion_registrar'])
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -200,6 +205,7 @@ export default async function StockFarmaciaPage({ searchParams }: PageProps) {
         categorias={categoriasData || []}
         unidades={unidadesData || []}
         userCanManage={userCanManage}
+        userCanInventarioInicial={userCanInventarioInicial}
       />
     </div>
   )

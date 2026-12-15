@@ -68,7 +68,7 @@ export default function ModalActasRecepcion({ farmaciaNombre, recepciones, onClo
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <span>📋</span>
-              <span>Actas de Recepción Técnica y Compras</span>
+              <span>Actas de Recepción Técnica e Inventario Inicial</span>
             </h3>
             <p className="text-xs text-emerald-400 font-mono mt-0.5">{farmaciaNombre}</p>
           </div>
@@ -113,10 +113,20 @@ export default function ModalActasRecepcion({ farmaciaNombre, recepciones, onClo
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {filtered.map((r) => (
+                  {filtered.map((r) => {
+                    const isSaldoInicial =
+                      Boolean(r.es_saldo_inicial) || r.tipo_documento === 'inventario_inicial'
+                    return (
                     <tr key={r.id} className="hover:bg-slate-800/30">
-                      <td className="px-3.5 py-3 font-mono font-bold text-sky-400 whitespace-nowrap">
-                        {r.radicado}
+                      <td className="px-3.5 py-3 font-mono font-bold whitespace-nowrap">
+                        <span className={isSaldoInicial ? 'text-violet-300' : 'text-sky-400'}>
+                          {r.radicado}
+                        </span>
+                        {isSaldoInicial && (
+                          <span className="block mt-1 w-fit px-1.5 py-0.5 rounded text-[9px] font-sans font-bold uppercase bg-violet-500/20 text-violet-300 border border-violet-500/35">
+                            Saldo Inicial
+                          </span>
+                        )}
                       </td>
                       <td className="px-3.5 py-3 text-slate-400 whitespace-nowrap font-mono">
                         {fmtDateTime(r.fecha_recepcion)}
@@ -167,7 +177,8 @@ export default function ModalActasRecepcion({ farmaciaNombre, recepciones, onClo
                         </button>
                       </td>
                     </tr>
-                  ))}
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

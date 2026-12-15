@@ -33,6 +33,7 @@ export type PermisoCodigo =
   // Farmacia, Stock Normativo y Reportes
   | 'farmacia.stock_ver'
   | 'farmacia.recepcion_registrar'
+  | 'farmacia.inventario_inicial'
   | 'farmacia.ajustar_stock'
   | 'farmacia.lotes_gestionar'
   | 'farmacia.kardex_ver'
@@ -167,6 +168,7 @@ export const PERMISOS_CATALOGO: PermisoDefinicion[] = [
   // Farmacia, Stock Normativo y Reportes
   { codigo: 'farmacia.stock_ver', modulo: 'farmacia', nombre: 'Ver stock y lotes de farmacia', descripcion: 'Consultar existencias, vencimientos FEFO y actas de recepción' },
   { codigo: 'farmacia.recepcion_registrar', modulo: 'farmacia', nombre: 'Registrar entradas / compras', descripcion: 'Ejecutar recepción técnica normativa (lotes, INVIMA, código barras, acta PDF)' },
+  { codigo: 'farmacia.inventario_inicial', modulo: 'farmacia', nombre: 'Cargar y cerrar inventario inicial', descripcion: 'Registrar existencias físicas previas (Saldo Inicial) por Excel o formulario y bloquear el corte inicial por farmacia' },
   { codigo: 'farmacia.ajustar_stock', modulo: 'farmacia', nombre: 'Ajustar y configurar stock', descripcion: 'Realizar ajustes físicos, traslados entre farmacias y umbrales mín/máx' },
   { codigo: 'farmacia.lotes_gestionar', modulo: 'farmacia', nombre: 'Gestionar cuarentena y lotes', descripcion: 'Liberar lotes de cuarentena, poner en cuarentena o retirar vencidos' },
   { codigo: 'farmacia.kardex_ver', modulo: 'farmacia', nombre: 'Ver Kardex inmutable', descripcion: 'Auditar historial completo de entradas, salidas, lotes y usuarios' },
@@ -197,7 +199,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<UserRol, PermisoCodigo[]> = {
     'dashboard.ver',
     'solicitudes.ver', 'solicitudes.aprobar', 'solicitudes.despachar', 'solicitudes.anular',
     'devoluciones.ver', 'devoluciones.confirmar',
-    'farmacia.stock_ver', 'farmacia.recepcion_registrar', 'farmacia.ajustar_stock',
+    'farmacia.stock_ver', 'farmacia.recepcion_registrar', 'farmacia.inventario_inicial', 'farmacia.ajustar_stock',
     'farmacia.lotes_gestionar', 'farmacia.kardex_ver', 'farmacia.reportes_ver',
     'inventario.ver', 'inventario.gestionar',
   ],

@@ -535,3 +535,305 @@ export async function configurarStockAction(
     return { success: false, error: err.message || 'Error al configurar stock' }
   }
 }
+
+// ============================================================================
+// INVENTARIO INICIAL / SALDO INICIAL DE CORTE (EXCEL + FORMULARIO + CANDADO)
+// ============================================================================
+
+export interface SaldoInicialItemInput {
+  material_id?: string | null
+  /** Datos para auto-crear en catálogo si material_id viene vacío */
+  tipo_item?: TipoItemInventario
+  nombre: string
+  categoria_id?: string
+  unidad_medida_id?: string
+  cantidad: number
+  costo_unitario: number
+  proveedor_nombre: string
+  numero_lote?: string | null
+  fecha_vencimiento?: string | null
+  solo_agotar_existencia?: boolean
+  observaciones?: string | null
+}
+
+export async function registrarSaldoInicialAction(payload: {
+  farmacia_id: string
+  documento_referencia?: string | null
+  observaciones?: string | null
+  items: SaldoInicialItemInput[]
+}): Promise<{
+  success: boolean
+  data?: {
+    id: string
+    radicado: string
+    items_count: number
+    valor_total: number
+    nuevos_catalogo: number
+  }
+  error?: string
+}> {
+  try {
+    const ctx = await getUserAuthContext()
+    if (!ctx) return { success: false, error: 'No autenticado' }
+
+    if (
+      !ctx.isAdmin &&
+      !ctx.canAny(['farmacia.inventario_inicial', 'farmacia.recepcion_registrar'])
+    ) {
+      return {
+        success: false,
+        error: 'No tiene permisos para registrar inventario inicial en farmacia',
+      }
+    }
+
+    if (!payload.farmacia_id) {
+      return { success: false, error: 'Debe seleccionar una farmacia' }
+    }
+    if (!payload.items || payload.items.length === 0) {
+      return { success: false, error: 'Debe agregar al menos un insumo al corte inicial' }
+    }
+
+    const admin = await createAdminClient()
+
+    // Verificar candado antes de crear insumos nuevos en catálogo
+    const { data: farmData, error: farmErr } = await admin
+      .from('farmacias')
+      .select('id, nombre, inventario_inicial_cerrado')
+      .eq('id', payload.farmacia_id)
+      .single()
+
+    if (farmErr || !farmData) {
+      return { success: false, error: 'La farmacia seleccionada no existe' }
+    }
+    if (farmData.inventario_inicial_cerrado) {
+      return {
+        success: false,
+        error: `El inventario inicial de "${farmData.nombre}" ya está cerrado definitivamente. Todo ingreso nuevo debe realizarse por Recepción Técnica / Compra.`,
+      }
+    }
+
+    // Catálogos base para resolver defaults de insumos nuevos
+    const [{ data: existingInv }, { data: cats }, { data: units }] = await Promise.all([
+      admin.from('inventario').select('id, nombre, codigo').eq('activo', true),
+      admin.from('categorias_inventario').select('id, nombre').eq('activa', true).order('nombre'),
+      admin.from('unidades_medida').select('id, nombre').eq('activa', true).order('nombre'),
+    ])
+
+    const defaultCatId = cats?.[0]?.id
+    const defaultUniId = units?.[0]?.id
+
+    const norm = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim()
+
+    const invByName = new Map<string, string>()
+    for (const row of existingInv || []) {
+      invByName.set(norm(row.nombre), row.id)
+    }
+
+    let nuevosCatalogo = 0
+    const resolvedItems: {
+      material_id: string
+      cantidad: number
+      costo_unitario: number
+      proveedor_nombre: string
+      numero_lote: string | null
+      fecha_vencimiento: string | null
+      solo_agotar_existencia: boolean
+      observaciones: string | null
+    }[] = []
+
+    for (const item of payload.items) {
+      const nombre = (item.nombre || '').trim()
+      if (!nombre) {
+        return { success: false, error: 'Todos los ítems deben tener nombre de insumo' }
+      }
+      if (!item.cantidad || Number(item.cantidad) <= 0) {
+        return { success: false, error: `Cantidad inválida para "${nombre}"` }
+      }
+      if (item.costo_unitario == null || Number(item.costo_unitario) < 0) {
+        return { success: false, error: `Precio unitario inválido para "${nombre}"` }
+      }
+      const prov = (item.proveedor_nombre || '').trim()
+      if (!prov) {
+        return { success: false, error: `Debe indicar el proveedor para "${nombre}"` }
+      }
+
+      let materialId = item.material_id || invByName.get(norm(nombre)) || null
+
+      // Auto-crear en catálogo maestro si es un insumo nuevo
+      if (!materialId) {
+        const catId = item.categoria_id || defaultCatId
+        const uniId = item.unidad_medida_id || defaultUniId
+        if (!catId || !uniId) {
+          return {
+            success: false,
+            error: 'No hay categorías o unidades de medida activas para crear insumos nuevos',
+          }
+        }
+
+        const tipoItem: TipoItemInventario =
+          item.tipo_item === 'medicamento' || item.tipo_item === 'material' || item.tipo_item === 'insumo'
+            ? item.tipo_item
+            : 'insumo'
+
+        let generatedCode: string | null = null
+        const { data: rpcCode, error: rpcErr } = await admin.rpc('generate_inventario_code', {
+          p_tipo: tipoItem,
+        })
+        if (!rpcErr && rpcCode) {
+          generatedCode = rpcCode as string
+        } else {
+          const prefijo = TIPOS_ITEM_INVENTARIO[tipoItem].prefijo
+          const { data: existingCodes } = await admin
+            .from('inventario')
+            .select('codigo')
+            .like('codigo', `${prefijo}-%`)
+          let maxNum = 0
+          for (const row of existingCodes || []) {
+            const m = String(row.codigo || '').match(new RegExp(`^${prefijo}-(\\d+)$`))
+            if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10))
+          }
+          generatedCode = `${prefijo}-${String(maxNum + 1).padStart(4, '0')}`
+        }
+
+        const { data: created, error: createErr } = await admin
+          .from('inventario')
+          .insert({
+            codigo: generatedCode,
+            tipo_item: tipoItem,
+            nombre,
+            categoria_id: catId,
+            unidad_medida_id: uniId,
+            stock_actual: 0,
+            stock_minimo: 0,
+            precio_unitario: Number(item.costo_unitario) || 0,
+            clasificacion_riesgo: tipoItem === 'medicamento' ? 'medicamento' : 'insumo_general',
+            condiciones_almacenamiento: 'ambiente',
+            requiere_lote: true,
+            requiere_vencimiento: true,
+            activo: true,
+          })
+          .select('id')
+          .single()
+
+        if (createErr || !created) {
+          return {
+            success: false,
+            error: `No se pudo crear el insumo "${nombre}" en catálogo: ${createErr?.message || 'Error desconocido'}`,
+          }
+        }
+
+        materialId = String(created.id)
+        invByName.set(norm(nombre), materialId)
+        nuevosCatalogo += 1
+      }
+
+      if (!materialId) {
+        return { success: false, error: `No se pudo resolver el insumo "${nombre}"` }
+      }
+
+      resolvedItems.push({
+        material_id: materialId,
+        cantidad: Number(item.cantidad),
+        costo_unitario: Number(item.costo_unitario),
+        proveedor_nombre: prov,
+        numero_lote: item.numero_lote?.trim() || null,
+        fecha_vencimiento: item.fecha_vencimiento?.trim() || null,
+        solo_agotar_existencia: Boolean(item.solo_agotar_existencia),
+        observaciones: item.observaciones?.trim() || null,
+      })
+    }
+
+    const supabase = await createClient()
+    const { data, error } = await supabase.rpc('fn_registrar_saldo_inicial', {
+      p_farmacia_id: payload.farmacia_id,
+      p_documento_referencia: payload.documento_referencia?.trim() || null,
+      p_observaciones: payload.observaciones?.trim() || null,
+      p_items: resolvedItems,
+    })
+
+    if (error) return { success: false, error: error.message }
+
+    await registrarAuditLog({
+      usuario_id: ctx.userId,
+      rol: ctx.rol,
+      accion: 'farmacia.saldo_inicial_registrado',
+      entidad: 'recepciones_farmacia',
+      entidad_id: data.id,
+      metadata: {
+        farmacia_id: payload.farmacia_id,
+        radicado: data.radicado,
+        items_count: data.items_count,
+        valor_total: data.valor_total,
+        nuevos_catalogo: nuevosCatalogo,
+      },
+    })
+
+    revalidatePath('/farmacia/stock')
+    revalidatePath('/farmacia/kardex')
+    revalidatePath('/inventario')
+    revalidatePath('/solicitudes/nueva')
+    return {
+      success: true,
+      data: {
+        ...data,
+        nuevos_catalogo: nuevosCatalogo,
+      },
+    }
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Error al registrar inventario inicial',
+    }
+  }
+}
+
+export async function cerrarInventarioInicialAction(
+  farmaciaId: string,
+  notas?: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const ctx = await getUserAuthContext()
+    if (!ctx) return { success: false, error: 'No autenticado' }
+
+    if (!ctx.isAdmin && !ctx.can('farmacia.inventario_inicial')) {
+      return {
+        success: false,
+        error: 'Solo un Administrador o usuario con permiso de Inventario Inicial puede cerrar el corte.',
+      }
+    }
+
+    const supabase = await createClient()
+    const { data, error } = await supabase.rpc('fn_cerrar_inventario_inicial', {
+      p_farmacia_id: farmaciaId,
+      p_notas: notas?.trim() || null,
+    })
+
+    if (error) return { success: false, error: error.message }
+
+    await registrarAuditLog({
+      usuario_id: ctx.userId,
+      rol: ctx.rol,
+      accion: 'farmacia.inventario_inicial_cerrado',
+      entidad: 'farmacias',
+      entidad_id: farmaciaId,
+      metadata: {
+        actas_iniciales: data?.actas_iniciales ?? 0,
+        notas: notas?.trim() || null,
+      },
+    })
+
+    revalidatePath('/farmacia/stock')
+    return { success: true }
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Error al cerrar el inventario inicial',
+    }
+  }
+}

@@ -15,6 +15,7 @@ import {
 import type { MaterialSearchOption } from '@/app/(interno)/_components/InsumoSearchSelect'
 import { getBadgeClassPorCodigo } from '@/lib/inventario-tipos'
 import ModalRecepcionNormativa from './ModalRecepcionNormativa'
+import ModalInventarioInicial from './ModalInventarioInicial'
 import ModalLotesInsumo from './ModalLotesInsumo'
 import ModalActasRecepcion from './ModalActasRecepcion'
 
@@ -31,6 +32,7 @@ interface StockRow {
   stock_minimo: number
   stock_maximo: number | null
   costo_promedio: number
+  solo_agotar_existencia?: boolean
   lotes_activos: number
   lotes_cuarentena: number
   proximo_vencimiento: string | null
@@ -47,6 +49,7 @@ interface Props {
   categorias: { id: string; nombre: string }[]
   unidades: { id: string; nombre: string; abreviatura?: string | null }[]
   userCanManage: boolean
+  userCanInventarioInicial: boolean
 }
 
 function fmtCOP(v: number) {
@@ -73,14 +76,16 @@ export default function StockFarmaciaClient({
   categorias,
   unidades,
   userCanManage,
+  userCanInventarioInicial,
 }: Props) {
   const [selectedFarmaciaId, setSelectedFarmaciaId] = useState(initialFarmaciaId)
   const [isPending, startTransition] = useTransition()
   const [search, setSearch] = useState('')
-  const [filterType, setFilterType] = useState<'todos' | 'con_stock' | 'bajo_stock' | 'por_vencer'>('todos')
+  const [filterType, setFilterType] = useState<'todos' | 'con_stock' | 'bajo_stock' | 'por_vencer' | 'solo_agotar'>('todos')
 
   // Modales
   const [modalEntrada, setModalEntrada] = useState(false)
+  const [modalInicial, setModalInicial] = useState(false)
   const [modalActas, setModalActas] = useState(false)
   const [modalLotes, setModalLotes] = useState<StockRow | null>(null)
   const [modalAjuste, setModalAjuste] = useState<StockRow | null>(null)
@@ -123,7 +128,8 @@ export default function StockFarmaciaClient({
     if (!matchesSearch) return false
 
     if (filterType === 'con_stock') return item.cantidad > 0
-    if (filterType === 'bajo_stock') return item.cantidad <= item.stock_minimo
+    if (filterType === 'bajo_stock') return !item.solo_agotar_existencia && item.cantidad <= item.stock_minimo
+    if (filterType === 'solo_agotar') return Boolean(item.solo_agotar_existencia)
     if (filterType === 'por_vencer') {
       return (
         item.vtoEval.nivel === 'vencido' ||
@@ -138,7 +144,14 @@ export default function StockFarmaciaClient({
   // KPIs
   const totalInsumos = stockList.length
   const conStock = stockList.filter((s) => s.cantidad > 0).length
-  const alertasBajoStock = stockList.filter((s) => s.cantidad <= s.stock_minimo).length
+  const soloAgotarCount = stockList.filter((s) => Boolean(s.solo_agotar_existencia)).length
+  const alertasBajoStock = stockList.filter(
+    (s) => !s.solo_agotar_existencia && s.cantidad <= s.stock_minimo
+  ).length
+  const actasInicialesCount = recepciones.filter(
+    (r) => Boolean(r.es_saldo_inicial) || r.tipo_documento === 'inventario_inicial'
+  ).length
+  const inventarioInicialCerrado = Boolean(currentFarmacia?.inventario_inicial_cerrado)
   const valorTotalInventario = stockList.reduce(
     (sum, s) => sum + s.cantidad * s.costo_promedio,
     0
@@ -260,8 +273,33 @@ export default function StockFarmaciaClient({
             className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-800 hover:bg-slate-700 text-sky-300 text-sm font-medium rounded-xl border border-slate-700 transition-all"
           >
             <span>📋</span>
-            <span>Actas de Recepción ({recepciones.length})</span>
+            <span>Actas ({recepciones.length})</span>
           </button>
+
+          {userCanInventarioInicial && !inventarioInicialCerrado && (
+            <button
+              type="button"
+              onClick={() => {
+                setErrorModal(null)
+                setModalInicial(true)
+              }}
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-violet-600/20 hover:bg-violet-600/30 text-violet-200 text-sm font-semibold rounded-xl border border-violet-500/40 transition-all"
+              title="Cargar existencias físicas previas (Saldo Inicial por Excel o formulario) — uso único por farmacia"
+            >
+              <span>📦</span>
+              <span>Inventario Inicial</span>
+            </button>
+          )}
+
+          {inventarioInicialCerrado && (
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-950 text-slate-400 text-xs font-medium rounded-xl border border-slate-800"
+              title="El inventario inicial de esta farmacia ya fue cerrado definitivamente. Todo ingreso debe ser por Recepción Técnica / Compra."
+            >
+              <span>🔒</span>
+              <span>Corte Inicial Cerrado</span>
+            </span>
+          )}
 
           {userCanManage && (
             <>
@@ -392,6 +430,19 @@ export default function StockFarmaciaClient({
           >
             Por Vencer / Cuarentena ({alertasVencimiento + totalCuarentena})
           </button>
+          {soloAgotarCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilterType('solo_agotar')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                filterType === 'solo_agotar'
+                  ? 'bg-violet-500/20 text-violet-300 border border-violet-500/35'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Hasta Agotar ({soloAgotarCount})
+            </button>
+          )}
         </div>
       </div>
 
@@ -505,7 +556,20 @@ export default function StockFarmaciaClient({
                       {fmtCOP(row.cantidad * row.costo_promedio)}
                     </td>
                     <td className="px-4 py-3 text-center">
-                      {isZero ? (
+                      {row.solo_agotar_existencia ? (
+                        isZero ? (
+                          <span className="px-2 py-0.5 text-[11px] rounded bg-slate-800 text-slate-400 border border-slate-700">
+                            Agotado (Cierre)
+                          </span>
+                        ) : (
+                          <span
+                            className="px-2 py-0.5 text-[11px] rounded bg-violet-500/15 text-violet-300 border border-violet-500/35"
+                            title="Saldo inicial: controlar hasta agotar existencia (sin alertas de reposición)"
+                          >
+                            Hasta agotar
+                          </span>
+                        )
+                      ) : isZero ? (
                         <span className="px-2 py-0.5 text-xs rounded bg-red-500/10 text-red-400 border border-red-500/20">
                           Agotado
                         </span>
@@ -756,6 +820,24 @@ export default function StockFarmaciaClient({
             </form>
           </div>
         </div>
+      )}
+
+      {/* MODAL INVENTARIO INICIAL / SALDO FÍSICO DE CORTE */}
+      {modalInicial && !inventarioInicialCerrado && (
+        <ModalInventarioInicial
+          farmaciaId={selectedFarmaciaId}
+          farmaciaNombre={`${currentFarmacia?.codigo ?? ''} — ${currentFarmacia?.nombre ?? ''}`}
+          actasInicialesPrevias={actasInicialesCount}
+          allMaterials={allMaterials}
+          proveedores={proveedores}
+          categorias={categorias}
+          unidades={unidades}
+          onClose={() => setModalInicial(false)}
+          onSaved={() => {
+            setModalInicial(false)
+            window.location.reload()
+          }}
+        />
       )}
 
       {/* MODAL TRASLADO ENTRE FARMACIAS */}

@@ -36,22 +36,36 @@ function fmtDate(d: string | null | undefined) {
 }
 
 export function generarActaRecepcionPDF(recepcion: RecepcionFarmacia) {
+  const isSaldoInicial =
+    Boolean(recepcion.es_saldo_inicial) || recepcion.tipo_documento === 'inventario_inicial'
   const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' })
 
   // Encabezado Institucional
-  doc.setFillColor(15, 23, 42)
+  if (isSaldoInicial) {
+    doc.setFillColor(46, 16, 101)
+  } else {
+    doc.setFillColor(15, 23, 42)
+  }
   doc.rect(0, 0, 297, 26, 'F')
 
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(14)
   doc.setTextColor(255, 255, 255)
-  doc.text('ACTA DE RECEPCIÓN TÉCNICA Y ADMINISTRATIVA DE INSUMOS', 14, 11)
+  doc.text(
+    isSaldoInicial
+      ? 'ACTA DE INVENTARIO INICIAL / SALDO FÍSICO DE CORTE'
+      : 'ACTA DE RECEPCIÓN TÉCNICA Y ADMINISTRATIVA DE INSUMOS',
+    14,
+    11
+  )
 
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(8.5)
   doc.setTextColor(203, 213, 225)
   doc.text(
-    'Control Farmacéutico y de Dispositivos Médicos · Res. 1403/2007 · Decreto 4725/2005 · Res. 3100/2019',
+    isSaldoInicial
+      ? 'Levantamiento de existencias físicas previas al sistema · Diferenciado de compras nuevas · Control FEFO hasta agotar existencia'
+      : 'Control Farmacéutico y de Dispositivos Médicos · Res. 1403/2007 · Decreto 4725/2005 · Res. 3100/2019',
     14,
     17
   )
@@ -62,7 +76,11 @@ export function generarActaRecepcionPDF(recepcion: RecepcionFarmacia) {
   )
 
   // Badge del radicado a la derecha
-  doc.setFillColor(16, 185, 129)
+  if (isSaldoInicial) {
+    doc.setFillColor(124, 58, 237)
+  } else {
+    doc.setFillColor(16, 185, 129)
+  }
   doc.roundedRect(235, 6, 48, 14, 2, 2, 'F')
   doc.setFont('helvetica', 'bold')
   doc.setFontSize(11)
@@ -70,7 +88,7 @@ export function generarActaRecepcionPDF(recepcion: RecepcionFarmacia) {
   doc.text(recepcion.radicado, 259, 12.5, { align: 'center' })
   doc.setFontSize(7.5)
   doc.setFont('helvetica', 'normal')
-  doc.text('ACTA DE RECEPCIÓN', 259, 17.5, { align: 'center' })
+  doc.text(isSaldoInicial ? 'SALDO INICIAL' : 'ACTA DE RECEPCIÓN', 259, 17.5, { align: 'center' })
 
   // Bloques de información administrativa y técnica
   autoTable(doc, {
@@ -208,12 +226,24 @@ export function generarActaRecepcionPDF(recepcion: RecepcionFarmacia) {
   doc.setFont('helvetica', 'normal')
   doc.text('Firma y Registro Profesional', 149.5, firmasY + 9, { align: 'center' })
 
-  // Firma 3: Proveedor / Transportador
+  // Firma 3: Proveedor / Transportador o Auditoría si es Saldo Inicial
   doc.line(204, firmasY, 279, firmasY)
   doc.setFont('helvetica', 'bold')
-  doc.text('ENTREGADO POR (PROVEEDOR)', 241.5, firmasY + 4.5, { align: 'center' })
+  doc.text(
+    isSaldoInicial ? 'CONTROL INTERNO / ADMINISTRACIÓN' : 'ENTREGADO POR (PROVEEDOR)',
+    241.5,
+    firmasY + 4.5,
+    { align: 'center' }
+  )
   doc.setFont('helvetica', 'normal')
-  doc.text(recepcion.proveedor_nombre || 'Representante / Transportador', 241.5, firmasY + 9, { align: 'center' })
+  doc.text(
+    isSaldoInicial
+      ? 'Verificación de Corte Inicial'
+      : recepcion.proveedor_nombre || 'Representante / Transportador',
+    241.5,
+    firmasY + 9,
+    { align: 'center' }
+  )
 
   // Pie de página
   const pageCount = doc.getNumberOfPages()
@@ -229,5 +259,9 @@ export function generarActaRecepcionPDF(recepcion: RecepcionFarmacia) {
     )
   }
 
-  doc.save(`Acta_Recepcion_${recepcion.radicado}.pdf`)
+  doc.save(
+    isSaldoInicial
+      ? `Acta_Inventario_Inicial_${recepcion.radicado}.pdf`
+      : `Acta_Recepcion_${recepcion.radicado}.pdf`
+  )
 }

@@ -29,6 +29,7 @@ function fmtCOP(v: number) {
 
 const TIPO_COLORS: Record<MovFarmaciaTipo, string> = {
   entrada_compra: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30',
+  saldo_inicial: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
   salida_despacho: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30',
   entrada_devolucion: 'bg-amber-500/10 text-amber-400 border-amber-500/30',
   ajuste_positivo: 'bg-sky-500/10 text-sky-400 border-sky-500/30',
@@ -179,6 +180,7 @@ export default async function KardexFarmaciaPage({ searchParams }: PageProps) {
                 const colorClass = TIPO_COLORS[m.tipo as MovFarmaciaTipo] || 'bg-slate-800 text-slate-300'
                 const isPositive =
                   m.tipo === 'entrada_compra' ||
+                  m.tipo === 'saldo_inicial' ||
                   m.tipo === 'entrada_devolucion' ||
                   m.tipo === 'ajuste_positivo' ||
                   m.tipo === 'traslado_entrada'

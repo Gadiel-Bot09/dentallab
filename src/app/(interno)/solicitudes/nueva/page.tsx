@@ -53,7 +53,9 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
         `)
         .eq('activo', true)
         .order('nombre'),
-      adminSupabase.from('stock_farmacia').select('farmacia_id, material_id, cantidad'),
+      adminSupabase
+        .from('stock_farmacia')
+        .select('*'),
     ])
 
   const areas = (areasData as Area[]) || []
@@ -94,10 +96,17 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
   }
 
   // Mapa de stock: { [farmacia_id]: { [material_id]: cantidad } }
+  // + Mapa de ítems "solo hasta agotar" que ya llegaron a 0 (ocultos en nuevas solicitudes)
   const stockMap: Record<string, Record<string, number>> = {}
+  const hiddenAgotadosMap: Record<string, string[]> = {}
   ;(allStockData || []).forEach((s) => {
     if (!stockMap[s.farmacia_id]) stockMap[s.farmacia_id] = {}
-    stockMap[s.farmacia_id][s.material_id] = Number(s.cantidad || 0)
+    const qty = Number(s.cantidad || 0)
+    stockMap[s.farmacia_id][s.material_id] = qty
+    if (s.solo_agotar_existencia && qty <= 0) {
+      if (!hiddenAgotadosMap[s.farmacia_id]) hiddenAgotadosMap[s.farmacia_id] = []
+      hiddenAgotadosMap[s.farmacia_id].push(s.material_id)
+    }
   })
 
   // Soporte para duplicar solicitud previa
@@ -143,6 +152,7 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
         farmacias={farmacias}
         materials={(materialsData as any) || []}
         stockMap={stockMap}
+        hiddenAgotadosMap={hiddenAgotadosMap}
         initialData={initialData}
       />
     </div>

@@ -29,6 +29,7 @@ export type DevolucionMotivo =
 
 export type MovFarmaciaTipo =
   | 'entrada_compra'
+  | 'saldo_inicial'
   | 'salida_despacho'
   | 'entrada_devolucion'
   | 'ajuste_positivo'
@@ -58,6 +59,10 @@ export interface Farmacia {
   descripcion: string | null
   responsable_id: string | null
   activa: boolean
+  inventario_inicial_cerrado?: boolean
+  inventario_inicial_cerrado_at?: string | null
+  inventario_inicial_cerrado_por?: string | null
+  inventario_inicial_notas_cierre?: string | null
   created_at: string
   updated_at: string
   responsable?: Usuario | null
@@ -89,6 +94,7 @@ export interface StockFarmacia {
   stock_maximo: number | null
   costo_promedio: number
   lote_id?: string | null
+  solo_agotar_existencia?: boolean
   updated_at: string
   farmacia?: Farmacia
   material?: {
@@ -312,6 +318,7 @@ export const DEVOLUCION_MOTIVO_LABELS: Record<DevolucionMotivo, string> = {
 
 export const MOV_FARMACIA_TIPO_LABELS: Record<MovFarmaciaTipo, string> = {
   entrada_compra: 'Entrada por Compra / Ingreso',
+  saldo_inicial: 'Saldo Inicial (Existencia Previa)',
   salida_despacho: 'Salida por Despacho a Área',
   entrada_devolucion: 'Entrada por Devolución de Área',
   ajuste_positivo: 'Ajuste Físico (+)',
@@ -344,6 +351,7 @@ export type TipoDocumentoRecepcion =
   | 'orden_compra'
   | 'donacion'
   | 'traslado'
+  | 'inventario_inicial'
   | 'otro'
 
 export type DictamenTecnico =
@@ -396,6 +404,7 @@ export interface LoteFarmacia {
   iva_porcentaje: number
   precio_venta_sugerido: number | null
   estado: EstadoLote
+  origen?: 'compra' | 'saldo_inicial' | 'devolucion' | 'ajuste'
   observaciones: string | null
   created_at: string
   updated_at: string
@@ -450,6 +459,7 @@ export interface RecepcionFarmacia {
   condiciones_empaque_ok: boolean
   cadena_frio_ok: boolean
   dictamen_tecnico: DictamenTecnico
+  es_saldo_inicial?: boolean
   subtotal: number
   descuento_total: number
   iva_total: number
@@ -486,6 +496,7 @@ export const TIPO_DOC_RECEPCION_LABELS: Record<TipoDocumentoRecepcion, string> =
   orden_compra: 'Orden de Compra',
   donacion: 'Donación',
   traslado: 'Traslado Interno',
+  inventario_inicial: 'Acta de Inventario Inicial',
   otro: 'Otro Documento',
 }
 

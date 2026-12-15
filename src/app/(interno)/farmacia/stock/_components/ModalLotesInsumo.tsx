@@ -70,8 +70,19 @@ export default function ModalLotesInsumo({
   }
 
   useEffect(() => {
-    loadLotes()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let active = true
+    obtenerLotesMaterialAction(farmaciaId, material.material_id).then((res) => {
+      if (!active) return
+      setLoading(false)
+      if (!res.success) {
+        setError(res.error || 'Error cargando lotes')
+      } else {
+        setLotes(res.data || [])
+      }
+    })
+    return () => {
+      active = false
+    }
   }, [farmaciaId, material.material_id])
 
   function handleConfirmCambioEstado(e: React.FormEvent) {
@@ -208,7 +219,14 @@ export default function ModalLotesInsumo({
                       return (
                         <tr key={l.id} className="hover:bg-slate-800/30">
                           <td className="px-3.5 py-3">
-                            <p className="font-mono font-bold text-white">{l.numero_lote}</p>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="font-mono font-bold text-white">{l.numero_lote}</p>
+                              {l.origen === 'saldo_inicial' && (
+                                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-violet-500/20 text-violet-300 border border-violet-500/35">
+                                  Saldo Inicial
+                                </span>
+                              )}
+                            </div>
                             {l.codigo_barras && (
                               <p className="text-[10px] font-mono text-slate-500">EAN: {l.codigo_barras}</p>
                             )}
