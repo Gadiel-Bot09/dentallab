@@ -39,10 +39,11 @@ export default async function DevolucionDetallePage({ params }: PageProps) {
   const { id } = await params
   const adminSupabase = await createAdminClient()
 
-  const { data: devolucionData, error } = await adminSupabase
+  let { data: devolucionData, error } = await adminSupabase
     .from('devoluciones')
     .select(`
       *,
+      sede:sede_id(*),
       area:area_id(*),
       farmacia:farmacia_id(*),
       solicitud:solicitud_id(id, radicado),
@@ -58,6 +59,30 @@ export default async function DevolucionDetallePage({ params }: PageProps) {
     `)
     .eq('id', id)
     .single()
+
+  if (error) {
+    const fallback = await adminSupabase
+      .from('devoluciones')
+      .select(`
+        *,
+        area:area_id(*),
+        farmacia:farmacia_id(*),
+        solicitud:solicitud_id(id, radicado),
+        usuario_devuelve:devuelto_por(id, nombre, apellido, email, rol),
+        usuario_confirma:confirmado_por(id, nombre, apellido, email, rol),
+        items:devolucion_items(
+          *,
+          material:material_id(
+            id, codigo, nombre,
+            unidad_medida:unidad_medida_id(nombre, abreviatura)
+          )
+        )
+      `)
+      .eq('id', id)
+      .single()
+    devolucionData = fallback.data
+    error = fallback.error
+  }
 
   if (error || !devolucionData) {
     notFound()
@@ -124,6 +149,14 @@ export default async function DevolucionDetallePage({ params }: PageProps) {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="p-4 bg-slate-900/60 border border-slate-800 rounded-2xl text-xs space-y-1">
           <p className="text-slate-500 font-medium uppercase tracking-wider text-[10px]">Origen y Destino</p>
+          {devolucion.sede && (
+            <p className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/10 border border-violet-500/25 text-violet-300 font-semibold text-[11px]">
+              <span>📍</span>
+              <span>
+                Sede: {devolucion.sede.codigo} — {devolucion.sede.nombre}
+              </span>
+            </p>
+          )}
           <p className="text-white font-bold text-sm">
             Área: {devolucion.area?.nombre}
           </p>

@@ -49,6 +49,7 @@ export type PermisoCodigo =
   | 'usuarios.ver'
   | 'usuarios.gestionar'
   | 'roles.gestionar'
+  | 'sedes.gestionar'
   | 'areas.gestionar'
   | 'farmacias.gestionar'
   | 'catalogos.gestionar'
@@ -186,6 +187,7 @@ export const PERMISOS_CATALOGO: PermisoDefinicion[] = [
   { codigo: 'usuarios.ver', modulo: 'administracion', nombre: 'Ver usuarios del sistema', descripcion: 'Consultar listado de cuentas de usuario y su estado' },
   { codigo: 'usuarios.gestionar', modulo: 'administracion', nombre: 'Crear y editar usuarios', descripcion: 'Crear cuentas, asignar roles/áreas/farmacias y restablecer contraseñas' },
   { codigo: 'roles.gestionar', modulo: 'administracion', nombre: 'Gestionar roles y permisos', descripcion: 'Crear roles personalizados y modificar la matriz de permisos del sistema' },
+  { codigo: 'sedes.gestionar', modulo: 'administracion', nombre: 'Gestionar sedes de la institución', descripcion: 'Crear, editar sedes/sucursales, centros de costo por sede y asignar usuarios' },
   { codigo: 'areas.gestionar', modulo: 'administracion', nombre: 'Gestionar áreas institucionales', descripcion: 'Crear, editar áreas y asignar centros de costo y responsables' },
   { codigo: 'farmacias.gestionar', modulo: 'administracion', nombre: 'Gestionar farmacias / bodegas', descripcion: 'Crear y configurar sedes o bodegas de farmacia' },
   { codigo: 'catalogos.gestionar', modulo: 'administracion', nombre: 'Gestionar catálogos maestros', descripcion: 'Configurar especialidades, servicios protésicos, categorías y unidades' },

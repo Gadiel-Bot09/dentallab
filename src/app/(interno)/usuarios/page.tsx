@@ -55,9 +55,11 @@ export default async function UsuariosPage() {
 
   const [
     usuariosRes,
+    sedesRes,
     areasRes,
     farmaciasRes,
     laboratoriosRes,
+    userSedesRes,
     userAreasRes,
     userFarmaciasRes,
     rolesRes,
@@ -69,9 +71,11 @@ export default async function UsuariosPage() {
       .select('*, laboratorios(nombre)')
       .order('created_at', { ascending: false })
       .limit(300),
+    admin.from('sedes').select('id, codigo, nombre').eq('activa', true).order('nombre'),
     admin.from('areas').select('id, codigo, nombre').eq('activa', true).order('nombre'),
     admin.from('farmacias').select('id, codigo, nombre').eq('activa', true).order('nombre'),
     admin.from('laboratorios').select('id, nombre').order('nombre'),
+    admin.from('usuario_sedes').select('usuario_id, sede_id'),
     admin.from('usuario_areas').select('usuario_id, area_id'),
     admin.from('usuario_farmacias').select('usuario_id, farmacia_id'),
     admin.from('roles').select('*').order('es_sistema', { ascending: false }).order('nombre'),
@@ -80,8 +84,17 @@ export default async function UsuariosPage() {
   ])
 
   const rbacMigrationReady = !rolesRes.error && Array.isArray(rolesRes.data) && rolesRes.data.length > 0
+  const sedesData = !sedesRes.error && Array.isArray(sedesRes.data) ? sedesRes.data : []
 
-  // Mapear áreas y farmacias por usuario
+  // Mapear sedes, áreas y farmacias por usuario
+  const sedesByUser = new Map<string, string[]>()
+  if (!userSedesRes.error) {
+    for (const row of userSedesRes.data || []) {
+      const arr = sedesByUser.get(row.usuario_id) || []
+      arr.push(row.sede_id)
+      sedesByUser.set(row.usuario_id, arr)
+    }
+  }
   const areasByUser = new Map<string, string[]>()
   for (const row of userAreasRes.data || []) {
     const arr = areasByUser.get(row.usuario_id) || []
@@ -116,7 +129,9 @@ export default async function UsuariosPage() {
     activo: Boolean(u.activo),
     laboratorio_id: u.laboratorio_id ?? null,
     laboratorio_nombre: u.laboratorios?.nombre ?? null,
+    sede_id: u.sede_id ?? null,
     created_at: u.created_at,
+    sede_ids: sedesByUser.get(u.id) || [],
     area_ids: areasByUser.get(u.id) || [],
     farmacia_ids: farmaciasByUser.get(u.id) || [],
     overrides: overridesByUser.get(u.id) || [],
@@ -157,6 +172,7 @@ export default async function UsuariosPage() {
       <UsuariosGestionClient
         usuarios={usuarios}
         roles={roles}
+        sedes={sedesData}
         areas={areasRes.data || []}
         farmacias={farmaciasRes.data || []}
         laboratorios={laboratoriosRes.data || []}

@@ -20,6 +20,7 @@ export const metadata: Metadata = {
 interface PageProps {
   searchParams: Promise<{
     estado?: string
+    sede_id?: string
     area_id?: string
     farmacia_id?: string
     tipo?: string
@@ -46,16 +47,31 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
   const adminSupabase = await createAdminClient()
   const sp = await searchParams
 
-  // Cargar áreas y farmacias para filtros
-  const [{ data: areas }, { data: farmacias }] = await Promise.all([
+  // Cargar sedes, áreas y farmacias para filtros (con fallback seguro previo a migración 00013)
+  const [sedesRes, { data: areas }, { data: farmacias }] = await Promise.all([
+    adminSupabase.from('sedes').select('id, codigo, nombre').order('nombre'),
     adminSupabase.from('areas').select('id, codigo, nombre').order('nombre'),
     adminSupabase.from('farmacias').select('id, codigo, nombre').order('nombre'),
   ])
+  const sedesReady = !sedesRes.error
+  const sedes = sedesReady ? sedesRes.data || [] : []
 
   // Consulta de solicitudes con joins
   let query = adminSupabase
     .from('solicitudes')
-    .select(`
+    .select(
+      sedesReady
+        ? `
+      id, radicado, tipo, prioridad, periodo_inicio, periodo_fin,
+      estado, con_novedad, valor_despachado, valor_devuelto,
+      fecha_solicitud, fecha_despacho, fecha_recepcion, created_at,
+      sede:sede_id(codigo, nombre),
+      area:area_id(codigo, nombre),
+      farmacia:farmacia_id(codigo, nombre),
+      solicitante:solicitado_por(nombre, apellido),
+      despachador:despachado_por(nombre, apellido)
+    `
+        : `
       id, radicado, tipo, prioridad, periodo_inicio, periodo_fin,
       estado, con_novedad, valor_despachado, valor_devuelto,
       fecha_solicitud, fecha_despacho, fecha_recepcion, created_at,
@@ -63,12 +79,16 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
       farmacia:farmacia_id(codigo, nombre),
       solicitante:solicitado_por(nombre, apellido),
       despachador:despachado_por(nombre, apellido)
-    `)
+    `
+    )
     .order('created_at', { ascending: false })
     .limit(100)
 
   if (sp.estado) {
     query = query.eq('estado', sp.estado)
+  }
+  if (sedesReady && sp.sede_id) {
+    query = query.eq('sede_id', sp.sede_id)
   }
   if (sp.area_id) {
     query = query.eq('area_id', sp.area_id)
@@ -90,6 +110,7 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
     const term = sp.q.toLowerCase()
     return (
       s.radicado?.toLowerCase().includes(term) ||
+      s.sede?.nombre?.toLowerCase().includes(term) ||
       s.area?.nombre?.toLowerCase().includes(term) ||
       s.farmacia?.nombre?.toLowerCase().includes(term)
     )
@@ -168,7 +189,7 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
       </div>
 
       {/* Filtros */}
-      <form method="GET" className="grid grid-cols-1 sm:grid-cols-5 gap-2.5 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800 text-xs">
+      <form method="GET" className="grid grid-cols-1 sm:grid-cols-6 gap-2.5 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800 text-xs">
         <div>
           <label className="block text-slate-400 font-medium mb-1">Buscar Radicado</label>
           <input
@@ -190,6 +211,22 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
             {Object.entries(SOLICITUD_ESTADO_LABELS).map(([k, label]) => (
               <option key={k} value={k}>
                 {label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-slate-400 font-medium mb-1">Sede</label>
+          <select
+            name="sede_id"
+            defaultValue={sp.sede_id || ''}
+            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+          >
+            <option value="">Todas las sedes</option>
+            {sedes?.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.codigo} — {s.nombre}
               </option>
             ))}
           </select>
@@ -251,7 +288,7 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
               <tr>
                 <th className="px-4 py-3.5">Radicado</th>
                 <th className="px-4 py-3.5">Tipo / Prioridad</th>
-                <th className="px-4 py-3.5">Área Solicitante</th>
+                <th className="px-4 py-3.5">Sede / Área Solicitante</th>
                 <th className="px-4 py-3.5">Farmacia Destino</th>
                 <th className="px-4 py-3.5">Estado</th>
                 <th className="px-4 py-3.5">Fecha Solicitud</th>
@@ -301,6 +338,11 @@ export default async function SolicitudesPage({ searchParams }: PageProps) {
                     </td>
 
                     <td className="px-4 py-3 whitespace-nowrap">
+                      {s.sede && (
+                        <span className="inline-block mb-1 px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 border border-teal-500/30 text-[10px] font-semibold">
+                          📍 {s.sede.nombre}
+                        </span>
+                      )}
                       <p className="font-medium text-white">{s.area?.nombre}</p>
                       <p className="text-[11px] text-slate-500 font-mono">{s.area?.codigo}</p>
                     </td>

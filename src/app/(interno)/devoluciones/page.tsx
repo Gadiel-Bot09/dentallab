@@ -20,6 +20,7 @@ export const metadata: Metadata = {
 interface PageProps {
   searchParams: Promise<{
     estado?: string
+    sede_id?: string
     area_id?: string
     farmacia_id?: string
     motivo?: string
@@ -43,24 +44,39 @@ export default async function DevolucionesPage({ searchParams }: PageProps) {
   const adminSupabase = await createAdminClient()
   const sp = await searchParams
 
-  const [{ data: areas }, { data: farmacias }] = await Promise.all([
+  const [{ data: areas }, { data: farmacias }, sedesRes] = await Promise.all([
     adminSupabase.from('areas').select('id, codigo, nombre').order('nombre'),
     adminSupabase.from('farmacias').select('id, codigo, nombre').order('nombre'),
+    adminSupabase.from('sedes').select('id, codigo, nombre').order('nombre'),
   ])
+  const sedesReady = !sedesRes.error
+  const sedes = sedesReady ? sedesRes.data || [] : []
 
   let query = adminSupabase
     .from('devoluciones')
-    .select(`
+    .select(
+      sedesReady
+        ? `
+      id, radicado, estado, motivo, detalle, valor_total, fecha_devolucion, sede_id,
+      solicitud:solicitud_id(id, radicado),
+      sede:sede_id(codigo, nombre),
+      area:area_id(codigo, nombre),
+      farmacia:farmacia_id(codigo, nombre),
+      devuelto_por_usuario:devuelto_por(nombre, apellido)
+    `
+        : `
       id, radicado, estado, motivo, detalle, valor_total, fecha_devolucion,
       solicitud:solicitud_id(id, radicado),
       area:area_id(codigo, nombre),
       farmacia:farmacia_id(codigo, nombre),
       devuelto_por_usuario:devuelto_por(nombre, apellido)
-    `)
+    `
+    )
     .order('created_at', { ascending: false })
     .limit(100)
 
   if (sp.estado) query = query.eq('estado', sp.estado)
+  if (sedesReady && sp.sede_id) query = query.eq('sede_id', sp.sede_id)
   if (sp.area_id) query = query.eq('area_id', sp.area_id)
   if (sp.farmacia_id) query = query.eq('farmacia_id', sp.farmacia_id)
   if (sp.motivo) query = query.eq('motivo', sp.motivo)
@@ -73,6 +89,8 @@ export default async function DevolucionesPage({ searchParams }: PageProps) {
     return (
       d.radicado?.toLowerCase().includes(term) ||
       d.solicitud?.radicado?.toLowerCase().includes(term) ||
+      d.sede?.nombre?.toLowerCase().includes(term) ||
+      d.sede?.codigo?.toLowerCase().includes(term) ||
       d.area?.nombre?.toLowerCase().includes(term) ||
       d.farmacia?.nombre?.toLowerCase().includes(term)
     )
@@ -88,13 +106,13 @@ export default async function DevolucionesPage({ searchParams }: PageProps) {
       </div>
 
       {/* Filtros */}
-      <form method="GET" className="grid grid-cols-1 sm:grid-cols-5 gap-3 bg-slate-900/60 p-4 rounded-2xl border border-slate-800 text-xs">
+      <form method="GET" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 bg-slate-900/60 p-4 rounded-2xl border border-slate-800 text-xs">
         <div>
           <label className="block text-slate-400 font-medium mb-1">Buscar Radicado</label>
           <input
             name="q"
             defaultValue={sp.q || ''}
-            placeholder="DEV-2026-..."
+            placeholder="DEV-2026-, sede, área..."
             className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
           />
         </div>
@@ -110,6 +128,22 @@ export default async function DevolucionesPage({ searchParams }: PageProps) {
             {Object.entries(DEVOLUCION_ESTADO_LABELS).map(([k, label]) => (
               <option key={k} value={k}>
                 {label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="block text-violet-300 font-medium mb-1">📍 Sede</label>
+          <select
+            name="sede_id"
+            defaultValue={sp.sede_id || ''}
+            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+          >
+            <option value="">Todas las sedes</option>
+            {sedes.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.codigo} — {s.nombre}
               </option>
             ))}
           </select>
@@ -171,7 +205,7 @@ export default async function DevolucionesPage({ searchParams }: PageProps) {
               <tr>
                 <th className="px-4 py-3.5">Radicado Devolución</th>
                 <th className="px-4 py-3.5">Solicitud Origen</th>
-                <th className="px-4 py-3.5">Área</th>
+                <th className="px-4 py-3.5">Sede / Área</th>
                 <th className="px-4 py-3.5">Farmacia</th>
                 <th className="px-4 py-3.5">Motivo</th>
                 <th className="px-4 py-3.5">Estado</th>
@@ -200,7 +234,17 @@ export default async function DevolucionesPage({ searchParams }: PageProps) {
                         '-'
                       )}
                     </td>
-                    <td className="px-4 py-3 font-medium text-white">{d.area?.nombre}</td>
+                    <td className="px-4 py-3">
+                      {d.sede?.nombre && (
+                        <div className="mb-1">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/10 border border-violet-500/25 text-violet-300 text-[10px] font-semibold">
+                            <span>📍</span>
+                            <span>{d.sede.nombre}</span>
+                          </span>
+                        </div>
+                      )}
+                      <div className="font-medium text-white">{d.area?.nombre}</div>
+                    </td>
                     <td className="px-4 py-3 text-slate-400">{d.farmacia?.nombre}</td>
                     <td className="px-4 py-3 text-slate-300">
                       {DEVOLUCION_MOTIVO_LABELS[d.motivo as DevolucionMotivo] || d.motivo}

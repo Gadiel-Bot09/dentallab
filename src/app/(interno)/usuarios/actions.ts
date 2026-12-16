@@ -41,6 +41,8 @@ export interface CrearUsuarioInput {
   rol_id?: string | null
   rol_base?: UserRol
   laboratorio_id?: string | null
+  sede_id?: string | null
+  sede_ids?: string[]
   area_ids?: string[]
   farmacia_ids?: string[]
   overrides?: UsuarioPermisoOverride[]
@@ -55,6 +57,8 @@ export interface ActualizarUsuarioInput {
   rol_id?: string | null
   rol_base?: UserRol
   laboratorio_id?: string | null
+  sede_id?: string | null
+  sede_ids?: string[]
   area_ids: string[]
   farmacia_ids: string[]
   overrides: UsuarioPermisoOverride[]
@@ -115,6 +119,9 @@ export async function crearUsuarioAction(input: CrearUsuarioInput) {
     const newUserId = authData.user.id
 
     // 2. Insertar en tabla `usuarios`
+    const sedeIds = Array.from(new Set([...(input.sede_ids || []), ...(input.sede_id ? [input.sede_id] : [])].filter(Boolean)))
+    const resolvedSedeId = input.sede_id || sedeIds[0] || null
+
     const insertPayload: Record<string, any> = {
       id: newUserId,
       email,
@@ -125,11 +132,19 @@ export async function crearUsuarioAction(input: CrearUsuarioInput) {
       activo: true,
     }
     if (resolvedRolId) insertPayload.rol_id = resolvedRolId
+    if (resolvedSedeId) insertPayload.sede_id = resolvedSedeId
 
     const { error: dbError } = await admin.from('usuarios').insert(insertPayload)
     if (dbError) {
       await admin.auth.admin.deleteUser(newUserId)
       return { success: false, error: dbError.message }
+    }
+
+    // 2.5 Asignar sedes institucionales (si la migración 00013 está aplicada)
+    if (sedeIds.length > 0) {
+      await admin.from('usuario_sedes').insert(
+        sedeIds.map((sede_id) => ({ usuario_id: newUserId, sede_id }))
+      )
     }
 
     // 3. Asignar áreas institucionales
@@ -259,6 +274,9 @@ export async function actualizarUsuarioAction(input: ActualizarUsuarioInput) {
       if (authErr) return { success: false, error: `Error actualizando correo en Auth: ${authErr.message}` }
     }
 
+    const sedeIds = Array.from(new Set([...(input.sede_ids || []), ...(input.sede_id ? [input.sede_id] : [])].filter(Boolean)))
+    const resolvedSedeId = input.sede_id !== undefined ? (input.sede_id || sedeIds[0] || null) : undefined
+
     const updatePayload: Record<string, any> = {
       nombre,
       apellido,
@@ -269,13 +287,31 @@ export async function actualizarUsuarioAction(input: ActualizarUsuarioInput) {
       updated_at: new Date().toISOString(),
     }
     if (resolvedRolId) updatePayload.rol_id = resolvedRolId
+    if (resolvedSedeId !== undefined) updatePayload.sede_id = resolvedSedeId
 
-    const { error: updErr } = await admin
+    let { error: updErr } = await admin
       .from('usuarios')
       .update(updatePayload)
       .eq('id', input.id)
 
+    // Fallback seguro si sede_id aún no existe (migración 00013 pendiente)
+    if (updErr && resolvedSedeId !== undefined && updErr.message?.includes('sede_id')) {
+      delete updatePayload.sede_id
+      const retry = await admin.from('usuarios').update(updatePayload).eq('id', input.id)
+      updErr = retry.error
+    }
+
     if (updErr) return { success: false, error: updErr.message }
+
+    // Sincronizar sedes
+    if (input.sede_ids !== undefined) {
+      const { error: delSedeErr } = await admin.from('usuario_sedes').delete().eq('usuario_id', input.id)
+      if (!delSedeErr && sedeIds.length > 0) {
+        await admin.from('usuario_sedes').insert(
+          sedeIds.map((sede_id) => ({ usuario_id: input.id, sede_id }))
+        )
+      }
+    }
 
     // Sincronizar áreas
     await admin.from('usuario_areas').delete().eq('usuario_id', input.id)

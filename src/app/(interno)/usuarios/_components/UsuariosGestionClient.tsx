@@ -21,6 +21,7 @@ import RolesManagerPanel from './RolesManagerPanel'
 interface Props {
   usuarios: UsuarioRowData[]
   roles: RolConPermisos[]
+  sedes: { id: string; codigo: string; nombre: string }[]
   areas: { id: string; codigo: string; nombre: string }[]
   farmacias: { id: string; codigo: string; nombre: string }[]
   laboratorios: { id: string; nombre: string }[]
@@ -33,6 +34,7 @@ interface Props {
 export default function UsuariosGestionClient({
   usuarios,
   roles,
+  sedes,
   areas,
   farmacias,
   laboratorios,
@@ -75,6 +77,7 @@ export default function UsuariosGestionClient({
     return { byId, byCode }
   }, [roles])
 
+  const sedeMap = useMemo(() => new Map(sedes.map((s) => [s.id, s])), [sedes])
   const areaMap = useMemo(() => new Map(areas.map((a) => [a.id, a])), [areas])
   const farmMap = useMemo(() => new Map(farmacias.map((f) => [f.id, f])), [farmacias])
 
@@ -312,7 +315,7 @@ export default function UsuariosGestionClient({
                     <tr>
                       <th className="px-4 py-3.5">Usuario</th>
                       <th className="px-4 py-3.5">Rol Asignado</th>
-                      <th className="px-4 py-3.5">Áreas / Farmacias / Lab</th>
+                      <th className="px-4 py-3.5">Sedes / Áreas / Farmacias</th>
                       <th className="px-4 py-3.5 text-center">Permisos</th>
                       <th className="px-4 py-3.5 text-center">Estado</th>
                       <th className="px-4 py-3.5">Registro</th>
@@ -363,6 +366,25 @@ export default function UsuariosGestionClient({
 
                           <td className="px-4 py-3 max-w-xs">
                             <div className="flex flex-wrap gap-1">
+                              {Array.from(
+                                new Set([...(u.sede_id ? [u.sede_id] : []), ...(u.sede_ids || [])])
+                              ).map((sid) => {
+                                const s = sedeMap.get(sid)
+                                if (!s) return null
+                                return (
+                                  <span
+                                    key={sid}
+                                    className="px-1.5 py-0.5 rounded bg-violet-500/10 text-violet-300 border border-violet-500/25 text-[10px]"
+                                    title={
+                                      u.sede_id === sid
+                                        ? `Sede Principal: ${s.nombre}`
+                                        : `Sede: ${s.nombre}`
+                                    }
+                                  >
+                                    📍 {s.nombre}
+                                  </span>
+                                )
+                              })}
                               {u.area_ids.map((aid) => {
                                 const a = areaMap.get(aid)
                                 if (!a) return null
@@ -394,7 +416,9 @@ export default function UsuariosGestionClient({
                                   🔬 {u.laboratorio_nombre}
                                 </span>
                               )}
-                              {u.area_ids.length === 0 &&
+                              {!u.sede_id &&
+                                u.sede_ids.length === 0 &&
+                                u.area_ids.length === 0 &&
                                 u.farmacia_ids.length === 0 &&
                                 !u.laboratorio_nombre && (
                                   <span className="text-slate-600">—</span>
@@ -609,6 +633,7 @@ export default function UsuariosGestionClient({
           initialTab={modalUsuario.tab}
           usuario={modalUsuario.usuario}
           roles={roles}
+          sedes={sedes}
           areas={areas}
           farmacias={farmacias}
           laboratorios={laboratorios}

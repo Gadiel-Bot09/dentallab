@@ -24,6 +24,7 @@ const NAV_ITEMS: NavItem[] = [
   { href: '/farmacia/stock', label: 'Stock Farmacia', icon: '💊', permisos: ['farmacia.stock_ver', 'farmacia.recepcion_registrar'] },
   { href: '/farmacia/kardex', label: 'Kardex Farmacia', icon: '📜', permisos: ['farmacia.kardex_ver'] },
   { href: '/farmacia/reportes', label: 'Indicadores Farmacia', icon: '📉', permisos: ['farmacia.reportes_ver'] },
+  { href: '/sedes', label: 'Sedes Institución', icon: '📍', permisos: ['sedes.gestionar'] },
   { href: '/areas', label: 'Áreas Institución', icon: '🏢', permisos: ['areas.gestionar'] },
   { href: '/farmacias', label: 'Farmacias / Bodegas', icon: '🏥', permisos: ['farmacias.gestionar'] },
   { href: '/ordenes', label: 'Órdenes Prótesis', icon: '🦷', permisos: ['ordenes.ver', 'ordenes.crear'] },

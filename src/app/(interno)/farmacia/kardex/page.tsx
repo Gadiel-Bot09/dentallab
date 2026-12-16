@@ -14,6 +14,7 @@ export const metadata: Metadata = {
 interface PageProps {
   searchParams: Promise<{
     farmacia_id?: string
+    sede_id?: string
     tipo?: string
     q?: string
   }>
@@ -46,26 +47,42 @@ export default async function KardexFarmaciaPage({ searchParams }: PageProps) {
   const adminSupabase = await createAdminClient()
   const sp = await searchParams
 
-  // Cargar farmacias para filtro
-  const { data: farmacias } = await adminSupabase
-    .from('farmacias')
-    .select('id, codigo, nombre')
-    .order('nombre')
+  // Cargar farmacias y sedes para filtro (con fallback seguro previo a migración 00013)
+  const [{ data: farmacias }, sedesRes] = await Promise.all([
+    adminSupabase.from('farmacias').select('id, codigo, nombre').order('nombre'),
+    adminSupabase.from('sedes').select('id, codigo, nombre').order('nombre'),
+  ])
+  const sedesReady = !sedesRes.error
+  const sedes = sedesReady ? sedesRes.data || [] : []
 
   let query = adminSupabase
     .from('movimientos_farmacia')
-    .select(`
+    .select(
+      sedesReady
+        ? `
+      *,
+      farmacia:farmacia_id(codigo, nombre),
+      material:material_id(codigo, nombre),
+      sede:sede_id(codigo, nombre),
+      area:area_id(codigo, nombre),
+      usuario:usuario_id(nombre, apellido)
+    `
+        : `
       *,
       farmacia:farmacia_id(codigo, nombre),
       material:material_id(codigo, nombre),
       area:area_id(codigo, nombre),
       usuario:usuario_id(nombre, apellido)
-    `)
+    `
+    )
     .order('created_at', { ascending: false })
     .limit(200)
 
   if (sp.farmacia_id) {
     query = query.eq('farmacia_id', sp.farmacia_id)
+  }
+  if (sedesReady && sp.sede_id) {
+    query = query.eq('sede_id', sp.sede_id)
   }
   if (sp.tipo) {
     query = query.eq('tipo', sp.tipo)
@@ -82,6 +99,7 @@ export default async function KardexFarmaciaPage({ searchParams }: PageProps) {
       m.documento_referencia?.toLowerCase().includes(term) ||
       m.numero_lote?.toLowerCase().includes(term) ||
       m.proveedor?.toLowerCase().includes(term) ||
+      m.sede?.nombre?.toLowerCase().includes(term) ||
       m.area?.nombre?.toLowerCase().includes(term) ||
       m.motivo?.toLowerCase().includes(term)
     )
@@ -97,7 +115,7 @@ export default async function KardexFarmaciaPage({ searchParams }: PageProps) {
       </div>
 
       {/* Barra de Filtros */}
-      <form method="GET" className="grid grid-cols-1 sm:grid-cols-4 gap-3 bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
+      <form method="GET" className="grid grid-cols-1 sm:grid-cols-5 gap-3 bg-slate-900/60 p-4 rounded-2xl border border-slate-800">
         <div>
           <label className="block text-xs font-medium text-slate-400 mb-1">Buscar por Insumo o Documento</label>
           <input
@@ -106,6 +124,22 @@ export default async function KardexFarmaciaPage({ searchParams }: PageProps) {
             placeholder="Ej: Guantes, SOL-2026-0001, FAC-12..."
             className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-600 focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
           />
+        </div>
+
+        <div>
+          <label className="block text-xs font-medium text-slate-400 mb-1">Sede</label>
+          <select
+            name="sede_id"
+            defaultValue={sp.sede_id || ''}
+            className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+          >
+            <option value="">Todas las sedes</option>
+            {sedes?.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.codigo} — {s.nombre}
+              </option>
+            ))}
+          </select>
         </div>
 
         <div>
@@ -231,6 +265,9 @@ export default async function KardexFarmaciaPage({ searchParams }: PageProps) {
                       {fmtCOP(m.valor_total)}
                     </td>
                     <td className="px-4 py-3 max-w-xs">
+                      {m.sede && (
+                        <p className="text-teal-300 font-semibold">📍 Sede: {m.sede.nombre}</p>
+                      )}
                       {m.area && (
                         <p className="text-sky-300 font-medium">Área: {m.area.nombre}</p>
                       )}

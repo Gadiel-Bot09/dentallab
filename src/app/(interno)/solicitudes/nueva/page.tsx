@@ -2,7 +2,7 @@
 import { createAdminClient } from '@/lib/supabase/server'
 import { redirect } from 'next/navigation'
 import type { Metadata } from 'next'
-import type { Area, Farmacia } from '@/types/database'
+import type { Area, Farmacia, Sede } from '@/types/database'
 import { getUserAuthContext } from '@/lib/rbac-server'
 import NuevaSolicitudClient from './_components/NuevaSolicitudClient'
 
@@ -40,10 +40,20 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
     }
   }
 
-  const [{ data: areasData }, { data: farmaciasData }, { data: materialsData }, { data: allStockData }] =
-    await Promise.all([
+  const [
+    { data: areasData },
+    { data: farmaciasData },
+    { data: sedesData },
+    { data: userSedesData },
+    { data: userProfileSede },
+    { data: materialsData },
+    { data: allStockData },
+  ] = await Promise.all([
       areasQuery,
       adminSupabase.from('farmacias').select('*').eq('activa', true).order('nombre'),
+      adminSupabase.from('sedes').select('*').eq('activa', true).order('nombre'),
+      adminSupabase.from('usuario_sedes').select('sede_id').eq('usuario_id', user.id),
+      adminSupabase.from('usuarios').select('sede_id').eq('id', user.id).maybeSingle(),
       adminSupabase
         .from('inventario')
         .select(`
@@ -60,6 +70,17 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
 
   const areas = (areasData as Area[]) || []
   const farmacias = (farmaciasData as Farmacia[]) || []
+  const sedes = (sedesData as Sede[]) || []
+
+  // Sede sugerida automáticamente según el usuario actual (editable en la solicitud si opera en otra sede)
+  const assignedSedeId =
+    (userProfileSede as { sede_id?: string | null } | null)?.sede_id ||
+    (userSedesData || [])[0]?.sede_id ||
+    ''
+  const defaultSedeId =
+    assignedSedeId && sedes.some((s) => s.id === assignedSedeId)
+      ? assignedSedeId
+      : sedes[0]?.id || ''
 
   if (areas.length === 0) {
     return (
@@ -120,6 +141,7 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
 
     if (originalSol) {
       initialData = {
+        sede_id: originalSol.sede_id || undefined,
         area_id: originalSol.area_id,
         farmacia_id: originalSol.farmacia_id,
         tipo: originalSol.tipo,
@@ -148,6 +170,8 @@ export default async function NuevaSolicitudPage({ searchParams }: PageProps) {
       </div>
 
       <NuevaSolicitudClient
+        sedes={sedes}
+        defaultSedeId={defaultSedeId}
         areas={areas}
         farmacias={farmacias}
         materials={(materialsData as any) || []}

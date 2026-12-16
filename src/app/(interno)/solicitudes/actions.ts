@@ -5,6 +5,7 @@ import { revalidatePath } from 'next/cache'
 
 export async function guardarSolicitudAction({
   solicitudId,
+  sedeId,
   areaId,
   farmaciaId,
   tipo,
@@ -16,6 +17,7 @@ export async function guardarSolicitudAction({
   enviar,
 }: {
   solicitudId?: string | null
+  sedeId?: string | null
   areaId: string
   farmaciaId: string
   tipo: 'puntual' | 'semanal' | 'mensual'
@@ -37,6 +39,7 @@ export async function guardarSolicitudAction({
 
     const { data, error } = await supabase.rpc('fn_guardar_solicitud', {
       p_solicitud_id: solicitudId || null,
+      p_sede_id: sedeId || null,
       p_area_id: areaId,
       p_farmacia_id: farmaciaId,
       p_tipo: tipo,

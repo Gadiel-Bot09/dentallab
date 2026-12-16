@@ -13,8 +13,8 @@ import {
   startOfWeek,
 } from 'date-fns'
 import { es } from 'date-fns/locale'
-import { Plus, Trash2, CheckCircle2 } from 'lucide-react'
-import type { Area, Farmacia } from '@/types/database'
+import { Plus, Trash2, CheckCircle2, MapPin } from 'lucide-react'
+import type { Area, Farmacia, Sede } from '@/types/database'
 import { guardarSolicitudAction } from '../../actions'
 import InsumoSearchSelect from '@/app/(interno)/_components/InsumoSearchSelect'
 import DatePickerInput, {
@@ -39,12 +39,15 @@ interface SolicitudItemRow {
 }
 
 interface Props {
+  sedes: Sede[]
+  defaultSedeId?: string
   areas: Area[]
   farmacias: Farmacia[]
   materials: MaterialOption[]
   stockMap: Record<string, Record<string, number>> // farmacia_id -> { material_id: cantidad }
   hiddenAgotadosMap?: Record<string, string[]> // farmacia_id -> material_id[] marcados "solo hasta agotar" ya en 0
   initialData?: {
+    sede_id?: string
     area_id?: string
     farmacia_id?: string
     tipo?: 'puntual' | 'semanal' | 'mensual'
@@ -57,6 +60,8 @@ interface Props {
 }
 
 export default function NuevaSolicitudClient({
+  sedes,
+  defaultSedeId,
   areas,
   farmacias,
   materials,
@@ -68,6 +73,9 @@ export default function NuevaSolicitudClient({
   const [isPending, startTransition] = useTransition()
   const [error, setError] = useState<string | null>(null)
 
+  const [sedeId, setSedeId] = useState(
+    initialData?.sede_id || defaultSedeId || (sedes[0]?.id ?? '')
+  )
   const [areaId, setAreaId] = useState(initialData?.area_id || (areas[0]?.id ?? ''))
   const [farmaciaId, setFarmaciaId] = useState(initialData?.farmacia_id || (farmacias[0]?.id ?? ''))
   const [tipo, setTipo] = useState<'puntual' | 'semanal' | 'mensual'>(initialData?.tipo || 'puntual')
@@ -226,6 +234,10 @@ export default function NuevaSolicitudClient({
   async function handleSubmit(enviar: boolean) {
     setError(null)
 
+    if (sedes.length > 0 && !sedeId) {
+      setError('Debes seleccionar la sede desde donde realizas la solicitud')
+      return
+    }
     if (!areaId) {
       setError('Debes seleccionar un área solicitante')
       return
@@ -282,6 +294,7 @@ export default function NuevaSolicitudClient({
 
     startTransition(async () => {
       const res = await guardarSolicitudAction({
+        sedeId: sedeId || null,
         areaId,
         farmaciaId,
         tipo,
@@ -317,7 +330,29 @@ export default function NuevaSolicitudClient({
           <span>Datos Generales de la Solicitud</span>
         </h3>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div className={`grid grid-cols-1 ${sedes.length > 0 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-4`}>
+          {sedes.length > 0 && (
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-medium text-teal-300 mb-1">
+                <MapPin className="w-3.5 h-3.5 text-teal-400" />
+                <span>Sede del Solicitante <span className="text-red-400">*</span></span>
+              </label>
+              <select
+                value={sedeId}
+                onChange={(e) => setSedeId(e.target.value)}
+                required
+                className="w-full px-3 py-2 bg-slate-950 border border-teal-500/40 rounded-xl text-sm text-white focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+              >
+                <option value="">— Seleccionar sede —</option>
+                {sedes.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.codigo} — {s.nombre} {s.ciudad ? `(${s.ciudad})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium text-slate-300 mb-1">
               Área Solicitante <span className="text-red-400">*</span>

@@ -37,6 +37,22 @@ export type MovFarmaciaTipo =
   | 'traslado_entrada'
   | 'traslado_salida'
 
+export interface Sede {
+  id: string
+  codigo: string
+  nombre: string
+  ciudad: string | null
+  direccion: string | null
+  telefono: string | null
+  centro_costo: string | null
+  responsable_id: string | null
+  activa: boolean
+  created_at: string
+  updated_at: string
+  responsable?: Usuario | null
+  usuarios_asignados?: { usuario_id: string; usuario: Usuario }[]
+}
+
 export interface Area {
   id: string
   codigo: string
@@ -110,6 +126,7 @@ export interface StockFarmacia {
 export interface Solicitud {
   id: string
   radicado: string
+  sede_id?: string | null
   area_id: string
   farmacia_id: string
   tipo: SolicitudTipo
@@ -141,6 +158,7 @@ export interface Solicitud {
   created_at: string
   updated_at: string
   // Relaciones
+  sede?: Sede | null
   area?: Area
   farmacia?: Farmacia
   creador?: Usuario
@@ -191,6 +209,7 @@ export interface Devolucion {
   id: string
   radicado: string
   solicitud_id: string
+  sede_id?: string | null
   area_id: string
   farmacia_id: string
   estado: DevolucionEstado
@@ -203,6 +222,7 @@ export interface Devolucion {
   confirmado_por: string | null
   fecha_confirmacion: string | null
   created_at: string
+  sede?: Sede | null
   area?: Area
   farmacia?: Farmacia
   solicitud?: Pick<Solicitud, 'id' | 'radicado'>
@@ -241,6 +261,7 @@ export interface MovimientoFarmacia {
   valor_total: number
   solicitud_id: string | null
   devolucion_id: string | null
+  sede_id?: string | null
   area_id: string | null
   documento_referencia: string | null
   proveedor: string | null
@@ -255,6 +276,7 @@ export interface MovimientoFarmacia {
     nombre: string
     unidad_medida?: { nombre: string; abreviatura: string | null } | null
   }
+  sede?: Sede | null
   area?: Area
   usuario?: Usuario
 }

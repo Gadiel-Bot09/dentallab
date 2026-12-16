@@ -44,10 +44,11 @@ export default async function SolicitudDetallePage({ params }: PageProps) {
   const { id } = await params
   const adminSupabase = await createAdminClient()
 
-  const { data: solicitudData, error } = await adminSupabase
+  let { data: solicitudData, error } = await adminSupabase
     .from('solicitudes')
     .select(`
       *,
+      sede:sede_id(*),
       area:area_id(*),
       farmacia:farmacia_id(*),
       solicitante:solicitado_por(id, nombre, apellido, email, rol),
@@ -69,6 +70,36 @@ export default async function SolicitudDetallePage({ params }: PageProps) {
     `)
     .eq('id', id)
     .single()
+
+  if (error) {
+    const fallback = await adminSupabase
+      .from('solicitudes')
+      .select(`
+        *,
+        area:area_id(*),
+        farmacia:farmacia_id(*),
+        solicitante:solicitado_por(id, nombre, apellido, email, rol),
+        aprobador:aprobado_por(id, nombre, apellido, email, rol),
+        despachador:despachado_por(id, nombre, apellido, email, rol),
+        recibidor:recibido_por(id, nombre, apellido, email, rol),
+        items:solicitud_items(
+          *,
+          material:material_id(
+            id, codigo, nombre, precio_unitario,
+            categoria:categoria_id(nombre),
+            unidad_medida:unidad_medida_id(nombre, abreviatura)
+          )
+        ),
+        eventos:solicitud_eventos(
+          *,
+          usuario:usuario_id(nombre, apellido, rol)
+        )
+      `)
+      .eq('id', id)
+      .single()
+    solicitudData = fallback.data
+    error = fallback.error
+  }
 
   if (error || !solicitudData) {
     notFound()
@@ -202,7 +233,12 @@ export default async function SolicitudDetallePage({ params }: PageProps) {
               ? format(new Date(solicitud.fecha_solicitud), 'dd/MM/yyyy HH:mm', { locale: es })
               : 'Pendiente de envío'}
           </p>
-          <p className="text-sky-400 font-medium pt-1">
+          {solicitud.sede && (
+            <p className="text-teal-300 font-semibold pt-1">
+              📍 Sede: {solicitud.sede.nombre} ({solicitud.sede.codigo})
+            </p>
+          )}
+          <p className="text-sky-400 font-medium pt-0.5">
             Área: {solicitud.area?.nombre} ({solicitud.area?.codigo})
           </p>
         </div>

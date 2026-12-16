@@ -23,7 +23,9 @@ export interface UsuarioRowData {
   activo: boolean
   laboratorio_id: string | null
   laboratorio_nombre: string | null
+  sede_id: string | null
   created_at: string
+  sede_ids: string[]
   area_ids: string[]
   farmacia_ids: string[]
   overrides: UsuarioPermisoOverride[]
@@ -34,6 +36,7 @@ interface Props {
   initialTab?: 'datos' | 'alcance' | 'permisos'
   usuario?: UsuarioRowData | null
   roles: RolConPermisos[]
+  sedes: { id: string; codigo: string; nombre: string }[]
   areas: { id: string; codigo: string; nombre: string }[]
   farmacias: { id: string; codigo: string; nombre: string }[]
   laboratorios: { id: string; nombre: string }[]
@@ -48,6 +51,7 @@ export default function ModalUsuarioEditor({
   initialTab = 'datos',
   usuario,
   roles,
+  sedes,
   areas,
   farmacias,
   laboratorios,
@@ -81,6 +85,14 @@ export default function ModalUsuarioEditor({
   const [activo, setActivo] = useState(usuario ? usuario.activo : true)
   const [selectedRolId, setSelectedRolId] = useState<string>(initialRole?.id || '')
   const [laboratorioId, setLaboratorioId] = useState<string>(usuario?.laboratorio_id || '')
+  const [sedeId, setSedeId] = useState<string>(usuario?.sede_id || '')
+  const [sedeIds, setSedeIds] = useState<string[]>(
+    usuario?.sede_ids?.length
+      ? usuario.sede_ids
+      : usuario?.sede_id
+      ? [usuario.sede_id]
+      : []
+  )
   const [areaIds, setAreaIds] = useState<string[]>(usuario?.area_ids || [])
   const [farmaciaIds, setFarmaciaIds] = useState<string[]>(usuario?.farmacia_ids || [])
   const [overrides, setOverrides] = useState<UsuarioPermisoOverride[]>(usuario?.overrides || [])
@@ -158,6 +170,8 @@ export default function ModalUsuarioEditor({
               rol_id: selectedRolId || null,
               rol_base: selectedRole?.rol_base || 'auxiliar',
               laboratorio_id: laboratorioId || null,
+              sede_id: sedeId || null,
+              sede_ids: sedeIds,
               area_ids: areaIds,
               farmacia_ids: farmaciaIds,
               overrides: roleIsAdmin ? [] : overrides,
@@ -171,6 +185,8 @@ export default function ModalUsuarioEditor({
               rol_id: selectedRolId || null,
               rol_base: selectedRole?.rol_base || 'auxiliar',
               laboratorio_id: laboratorioId || null,
+              sede_id: sedeId || null,
+              sede_ids: sedeIds,
               area_ids: areaIds,
               farmacia_ids: farmaciaIds,
               overrides: roleIsAdmin ? [] : overrides,
@@ -237,10 +253,10 @@ export default function ModalUsuarioEditor({
                 : 'border-transparent text-slate-400 hover:text-white'
             }`}
           >
-            <span>2. Áreas y Farmacias</span>
-            {(areaIds.length > 0 || farmaciaIds.length > 0) && (
+            <span>2. Sedes, Áreas y Farmacias</span>
+            {(sedeIds.length > 0 || areaIds.length > 0 || farmaciaIds.length > 0) && (
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[10px]">
-                {areaIds.length + farmaciaIds.length}
+                {sedeIds.length + areaIds.length + farmaciaIds.length}
               </span>
             )}
           </button>
@@ -425,9 +441,101 @@ export default function ModalUsuarioEditor({
             </div>
           )}
 
-          {/* TAB 2: ÁREAS Y FARMACIAS */}
+          {/* TAB 2: SEDES, ÁREAS Y FARMACIAS */}
           {tab === 'alcance' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            <div className="space-y-5">
+              {/* Sedes Institucionales */}
+              <div className="bg-slate-950/60 border border-violet-500/25 rounded-xl p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-violet-400 flex items-center gap-2">
+                      <span>📍</span>
+                      <span>Sedes Institucionales ({sedeIds.length})</span>
+                    </h4>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      La <strong>Sede Principal</strong> se preselecciona automáticamente cada vez que el usuario solicita insumos (aunque puede cambiarla si cubre otra sede).
+                    </p>
+                  </div>
+                </div>
+
+                {sedes.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-3 text-center">
+                    No hay sedes registradas aún. Puedes crearlas en el menú <strong>📍 Sedes Institución</strong>.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-violet-300 mb-1">
+                        Sede Principal (predeterminada en solicitudes)
+                      </label>
+                      <select
+                        value={sedeId}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setSedeId(val)
+                          if (val && !sedeIds.includes(val)) {
+                            setSedeIds([...sedeIds, val])
+                          }
+                        }}
+                        className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                      >
+                        <option value="">-- Sin sede predeterminada --</option>
+                        {sedes.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.codigo} — {s.nombre}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                      {sedes.map((s) => {
+                        const checked = sedeIds.includes(s.id)
+                        const isPrimary = sedeId === s.id
+                        return (
+                          <label
+                            key={s.id}
+                            className={`flex items-center gap-2.5 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-violet-500/10 border-violet-500/40 text-white'
+                                : 'bg-slate-900/60 border-slate-800 text-slate-400 hover:border-slate-700'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                if (checked) {
+                                  const next = sedeIds.filter((x) => x !== s.id)
+                                  setSedeIds(next)
+                                  if (sedeId === s.id) setSedeId(next[0] || '')
+                                } else {
+                                  setSedeIds([...sedeIds, s.id])
+                                  if (!sedeId) setSedeId(s.id)
+                                }
+                              }}
+                              className="rounded border-slate-600 bg-slate-900 text-violet-500"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <p className="text-xs font-semibold truncate">{s.nombre}</p>
+                                {isPrimary && (
+                                  <span className="px-1.5 py-0.2 rounded bg-violet-500/20 text-violet-300 text-[9px] font-bold shrink-0">
+                                    Principal
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] font-mono text-slate-500">{s.codigo}</p>
+                            </div>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {/* Áreas Institucionales */}
               <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4 space-y-3">
                 <div>
@@ -514,6 +622,7 @@ export default function ModalUsuarioEditor({
                     })}
                   </div>
                 )}
+              </div>
               </div>
             </div>
           )}
