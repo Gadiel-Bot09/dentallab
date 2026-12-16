@@ -6,12 +6,14 @@ import {
   Download,
   Upload,
   Plus,
+  Pencil,
   Trash2,
   Lock,
   CheckCircle2,
   AlertTriangle,
   Sparkles,
   Package,
+  RotateCcw,
 } from 'lucide-react'
 import type { Proveedor } from '@/types/farmacia'
 import type { TipoItemInventario } from '@/lib/inventario-tipos'
@@ -107,10 +109,14 @@ export default function ModalInventarioInicial({
   // Filas cargadas desde Excel
   const [excelRows, setExcelRows] = useState<SaldoInicialDraftRow[]>([])
 
-  // Filas en formulario manual rápido
-  const [manualRows, setManualRows] = useState<SaldoInicialDraftRow[]>([
-    makeEmptyManualRow(defaultCatId, defaultUniId, ''),
-  ])
+  // Captura única (manualDraft) + lista acumulada (manualRows) en pestaña manual
+  const [manualDraft, setManualDraft] = useState<SaldoInicialDraftRow>(() =>
+    makeEmptyManualRow(defaultCatId, defaultUniId, '')
+  )
+  const [manualRows, setManualRows] = useState<SaldoInicialDraftRow[]>([])
+  const [editingManualKey, setEditingManualKey] = useState<string | null>(null)
+  const [manualItemError, setManualItemError] = useState<string | null>(null)
+  const [manualFeedback, setManualFeedback] = useState<string | null>(null)
 
   // Estado de éxito tras guardar una tanda
   const [savedResult, setSavedResult] = useState<{
@@ -194,16 +200,23 @@ export default function ModalInventarioInicial({
     if (mode === 'excel') {
       setExcelRows((prev) => prev.filter((r) => r.rowKey !== rowKey))
     } else {
-      setManualRows((prev) =>
-        prev.length > 1 ? prev.filter((r) => r.rowKey !== rowKey) : prev
-      )
+      setManualRows((prev) => prev.filter((r) => r.rowKey !== rowKey))
+      if (editingManualKey === rowKey) {
+        setEditingManualKey(null)
+        setManualDraft(makeEmptyManualRow(defaultCatId, defaultUniId, proveedorDefault))
+      }
     }
   }
 
-  function selectExistingMaterialInManual(rowKey: string, materialId: string) {
+  function updateManualDraft(patch: Partial<SaldoInicialDraftRow>) {
+    setManualItemError(null)
+    setManualDraft((prev) => ({ ...prev, ...patch }))
+  }
+
+  function selectExistingMaterialInManualDraft(materialId: string) {
     const mat = allMaterials.find((m) => m.id === materialId)
     if (!mat) {
-      updateRowInList('manual', rowKey, {
+      updateManualDraft({
         material_id: null,
         codigo_existente: null,
         nombre: '',
@@ -211,7 +224,7 @@ export default function ModalInventarioInicial({
       })
       return
     }
-    updateRowInList('manual', rowKey, {
+    updateManualDraft({
       material_id: mat.id,
       codigo_existente: mat.codigo,
       tipo_item: (mat.tipo_item as TipoItemInventario) || 'insumo',
@@ -221,18 +234,64 @@ export default function ModalInventarioInicial({
     })
   }
 
+  function handleAddOrUpdateManualDraft() {
+    setError(null)
+    setManualItemError(null)
+    const candidate: SaldoInicialDraftRow = {
+      ...manualDraft,
+      proveedor_nombre: manualDraft.proveedor_nombre.trim() || proveedorDefault.trim(),
+    }
+    const errs = validateSaldoInicialRow(candidate)
+    if (errs.length > 0) {
+      setManualItemError(errs.join(' · '))
+      return
+    }
+    candidate.errores = []
+
+    if (editingManualKey) {
+      setManualRows((prev) =>
+        prev.map((r) => (r.rowKey === editingManualKey ? candidate : r))
+      )
+      setManualFeedback(`Actualizado: ${candidate.nombre} (×${candidate.cantidad})`)
+      setEditingManualKey(null)
+    } else {
+      setManualRows((prev) => [...prev, candidate])
+      setManualFeedback(`Agregado a la lista: ${candidate.nombre} (×${candidate.cantidad})`)
+    }
+    setManualDraft(makeEmptyManualRow(defaultCatId, defaultUniId, proveedorDefault))
+  }
+
+  function handleEditManualRow(row: SaldoInicialDraftRow) {
+    setManualItemError(null)
+    setManualDraft({ ...row })
+    setEditingManualKey(row.rowKey)
+  }
+
   function applyDefaultProviderToEmpty(mode: 'excel' | 'manual') {
     const prov = proveedorDefault.trim()
     if (!prov) return
-    const updater = (prev: SaldoInicialDraftRow[]) =>
-      prev.map((r) => {
-        if (r.proveedor_nombre.trim()) return r
-        const next = { ...r, proveedor_nombre: prov }
-        next.errores = validateSaldoInicialRow(next)
-        return next
-      })
-    if (mode === 'excel') setExcelRows(updater)
-    else setManualRows(updater)
+    if (mode === 'excel') {
+      setExcelRows((prev) =>
+        prev.map((r) => {
+          if (r.proveedor_nombre.trim()) return r
+          const next = { ...r, proveedor_nombre: prov }
+          next.errores = validateSaldoInicialRow(next)
+          return next
+        })
+      )
+    } else {
+      setManualRows((prev) =>
+        prev.map((r) => {
+          if (r.proveedor_nombre.trim()) return r
+          const next = { ...r, proveedor_nombre: prov }
+          next.errores = validateSaldoInicialRow(next)
+          return next
+        })
+      )
+      if (!manualDraft.proveedor_nombre.trim()) {
+        setManualDraft((prev) => ({ ...prev, proveedor_nombre: prov }))
+      }
+    }
   }
 
   function toggleAllSoloAgotar(mode: 'excel' | 'manual', value: boolean) {
@@ -242,8 +301,29 @@ export default function ModalInventarioInicial({
     else setManualRows(updater)
   }
 
-  // Calcular resumen del tab activo (excel o manual)
-  const activeRows = tab === 'excel' ? excelRows : manualRows
+  // Calcular resumen del tab activo (en manual incluye borrador activo si ya tiene nombre o insumo)
+  const hasManualDraftData = Boolean(manualDraft.material_id || manualDraft.nombre.trim())
+  const manualCombinedRows: SaldoInicialDraftRow[] =
+    editingManualKey
+      ? manualRows.map((r) =>
+          r.rowKey === editingManualKey
+            ? {
+                ...manualDraft,
+                proveedor_nombre: manualDraft.proveedor_nombre.trim() || proveedorDefault.trim(),
+              }
+            : r
+        )
+      : hasManualDraftData
+      ? [
+          ...manualRows,
+          {
+            ...manualDraft,
+            proveedor_nombre: manualDraft.proveedor_nombre.trim() || proveedorDefault.trim(),
+          },
+        ]
+      : manualRows
+
+  const activeRows = tab === 'excel' ? excelRows : manualCombinedRows
   const validatedActiveRows = activeRows.map((r) => ({
     ...r,
     errores: validateSaldoInicialRow(r),
@@ -258,14 +338,21 @@ export default function ModalInventarioInicial({
   function handleConfirmLoad() {
     setError(null)
     if (validatedActiveRows.length === 0) {
-      setError('Debes cargar al menos un insumo antes de confirmar.')
+      setError('Debes agregar al menos un insumo antes de confirmar.')
       return
     }
     if (rowsWithErrors.length > 0) {
-      if (tab === 'excel') setExcelRows(validatedActiveRows)
-      else setManualRows(validatedActiveRows)
+      if (tab === 'excel') {
+        setExcelRows(validatedActiveRows)
+      } else if (hasManualDraftData) {
+        const draftErrs = validateSaldoInicialRow({
+          ...manualDraft,
+          proveedor_nombre: manualDraft.proveedor_nombre.trim() || proveedorDefault.trim(),
+        })
+        if (draftErrs.length > 0) setManualItemError(draftErrs.join(' · '))
+      }
       setError(
-        `Hay ${rowsWithErrors.length} fila(s) con datos pendientes o errores (revisa las filas resaltadas en rojo).`
+        `Hay ${rowsWithErrors.length} fila(s) con datos pendientes o errores (revisa los campos resaltados).`
       )
       return
     }
@@ -394,7 +481,9 @@ export default function ModalInventarioInicial({
                   setSavedResult(null)
                   setExcelRows([])
                   setUploadedFileName(null)
-                  setManualRows([makeEmptyManualRow(defaultCatId, defaultUniId, proveedorDefault)])
+                  setManualRows([])
+                  setEditingManualKey(null)
+                  setManualDraft(makeEmptyManualRow(defaultCatId, defaultUniId, proveedorDefault))
                 }}
                 className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-xl transition-colors"
               >
@@ -460,6 +549,11 @@ export default function ModalInventarioInicial({
                 >
                   <Plus className="w-4 h-4" />
                   <span>2. Formulario Rápido en Pantalla</span>
+                  {manualRows.length > 0 && (
+                    <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-violet-500/25 text-violet-200">
+                      {manualRows.length}
+                    </span>
+                  )}
                 </button>
               </div>
 
@@ -970,300 +1064,419 @@ export default function ModalInventarioInicial({
                     </div>
                   )}
 
-                  {/* ── TAB 2: FORMULARIO RÁPIDO EN PANTALLA ──────────────────── */}
+                  {/* ── TAB 2: FORMULARIO RÁPIDO EN PANTALLA (CAPTURA ÚNICA + TABLA) ── */}
                   {tab === 'manual' && (
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs text-slate-400">
-                          Registra directamente tus existencias físicas previas. Puedes elegir insumos ya creados o marcar <strong className="text-sky-300">&ldquo;Insumo nuevo&rdquo;</strong> en la misma fila.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setManualRows((prev) => [
-                              ...prev,
-                              makeEmptyManualRow(defaultCatId, defaultUniId, proveedorDefault),
-                            ])
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 border border-violet-500/30 rounded-xl text-xs font-semibold"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Agregar fila</span>
-                        </button>
-                      </div>
-
-                      <div className="space-y-3">
-                        {validatedActiveRows.map((r, idx) => {
-                          const hasErr = r.errores.length > 0
-                          return (
-                            <div
-                              key={r.rowKey}
-                              className={`p-4 rounded-xl border space-y-3 ${
-                                hasErr
-                                  ? 'bg-red-950/15 border-red-500/40'
-                                  : 'bg-slate-950/70 border-slate-800'
+                    <div className="space-y-4">
+                      {/* Caja única de captura / edición */}
+                      <div
+                        className={`p-4 rounded-xl border space-y-3 transition-colors ${
+                          editingManualKey
+                            ? 'bg-sky-950/20 border-sky-500/50'
+                            : 'bg-slate-950/85 border-violet-500/35'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-md text-[11px] font-bold border ${
+                                editingManualKey
+                                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                                  : 'bg-violet-500/20 text-violet-300 border-violet-500/35'
                               }`}
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2">
-                                  <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[11px] font-bold">
-                                    #{idx + 1}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        es_nuevo_catalogo: !r.es_nuevo_catalogo,
-                                        material_id: null,
-                                        codigo_existente: null,
-                                        nombre: !r.es_nuevo_catalogo ? r.nombre : '',
-                                      })
-                                    }
-                                    className={`px-2.5 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors ${
-                                      r.es_nuevo_catalogo
-                                        ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                                        : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-sky-300'
-                                    }`}
-                                  >
-                                    {r.es_nuevo_catalogo
-                                      ? '✨ Creando insumo nuevo en catálogo (clic para buscar existente)'
-                                      : '+ ¿No existe en catálogo? Crear aquí mismo'}
-                                  </button>
-                                </div>
+                              {editingManualKey
+                                ? '✏️ Editando ítem seleccionado'
+                                : `➕ Capturar ítem #${manualRows.length + 1}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateManualDraft({
+                                  es_nuevo_catalogo: !manualDraft.es_nuevo_catalogo,
+                                  material_id: null,
+                                  codigo_existente: null,
+                                  nombre: !manualDraft.es_nuevo_catalogo ? manualDraft.nombre : '',
+                                })
+                              }
+                              className={`px-2.5 py-0.5 rounded-lg text-[11px] font-semibold border transition-colors ${
+                                manualDraft.es_nuevo_catalogo
+                                  ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                                  : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-sky-300'
+                              }`}
+                            >
+                              {manualDraft.es_nuevo_catalogo
+                                ? '✨ Creando insumo nuevo en catálogo (clic para buscar existente)'
+                                : '+ ¿No existe en catálogo? Crear aquí mismo'}
+                            </button>
+                          </div>
 
-                                <div className="flex items-center gap-3">
-                                  <label className="inline-flex items-center gap-1.5 text-[11px] text-violet-300 cursor-pointer">
-                                    <input
-                                      type="checkbox"
-                                      checked={r.solo_agotar_existencia}
-                                      onChange={(e) =>
-                                        updateRowInList('manual', r.rowKey, {
-                                          solo_agotar_existencia: e.target.checked,
-                                        })
-                                      }
-                                      className="rounded border-slate-600 text-violet-500"
-                                    />
-                                    <span>Solo hasta agotar existencia</span>
-                                  </label>
+                          <div className="flex items-center gap-3">
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-violet-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={manualDraft.solo_agotar_existencia}
+                                onChange={(e) =>
+                                  updateManualDraft({ solo_agotar_existencia: e.target.checked })
+                                }
+                                className="rounded border-slate-600 text-violet-500"
+                              />
+                              <span>Solo hasta agotar existencia</span>
+                            </label>
 
-                                  {manualRows.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => removeRowInList('manual', r.rowKey)}
-                                      className="text-slate-500 hover:text-red-400 p-1"
-                                      title="Quitar fila"
-                                    >
-                                      <Trash2 className="w-4 h-4" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
+                            {editingManualKey && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingManualKey(null)
+                                  setManualItemError(null)
+                                  setManualDraft(
+                                    makeEmptyManualRow(defaultCatId, defaultUniId, proveedorDefault)
+                                  )
+                                }}
+                                className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-800"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Cancelar</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
 
-                              {/* Selección de Insumo (Existente o Nuevo inline) */}
-                              {r.es_nuevo_catalogo ? (
-                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                                  <div className="sm:col-span-3">
-                                    <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                      Tipo / Prefijo *
-                                    </label>
-                                    <select
-                                      value={r.tipo_item}
-                                      onChange={(e) =>
-                                        updateRowInList('manual', r.rowKey, {
-                                          tipo_item: e.target.value as TipoItemInventario,
-                                        })
-                                      }
-                                      className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                                    >
-                                      <option value="insumo">Insumo (INS-)</option>
-                                      <option value="medicamento">Medicamento (MED-)</option>
-                                      <option value="material">Material Lab (MAT-)</option>
-                                    </select>
-                                  </div>
-                                  <div className="sm:col-span-4">
-                                    <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                      Nombre del Insumo / Medicamento *
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={r.nombre}
-                                      onChange={(e) =>
-                                        updateRowInList('manual', r.rowKey, { nombre: e.target.value })
-                                      }
-                                      placeholder="Ej: Anestesia Lidocaína 2%..."
-                                      className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                                    />
-                                  </div>
-                                  <div className="sm:col-span-3">
-                                    <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                      Categoría *
-                                    </label>
-                                    <select
-                                      value={r.categoria_id}
-                                      onChange={(e) =>
-                                        updateRowInList('manual', r.rowKey, {
-                                          categoria_id: e.target.value,
-                                        })
-                                      }
-                                      className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                                    >
-                                      {categorias.map((c) => (
-                                        <option key={c.id} value={c.id}>
-                                          {c.nombre}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                  <div className="sm:col-span-2">
-                                    <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                      Unidad *
-                                    </label>
-                                    <select
-                                      value={r.unidad_medida_id}
-                                      onChange={(e) =>
-                                        updateRowInList('manual', r.rowKey, {
-                                          unidad_medida_id: e.target.value,
-                                        })
-                                      }
-                                      className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                                    >
-                                      {unidades.map((u) => (
-                                        <option key={u.id} value={u.id}>
-                                          {u.nombre}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-                                </div>
-                              ) : (
-                                <div>
-                                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                    Insumo / Medicamento existente *
-                                  </label>
-                                  <InsumoSearchSelect
-                                    materials={allMaterials}
-                                    value={r.material_id || ''}
-                                    onChange={(matId) =>
-                                      selectExistingMaterialInManual(r.rowKey, matId)
-                                    }
-                                    onCreateNew={(typed) =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        es_nuevo_catalogo: true,
-                                        material_id: null,
-                                        codigo_existente: null,
-                                        nombre: typed || '',
-                                      })
-                                    }
-                                    placeholder="🔍 Buscar por código (INS/MED/MAT), nombre o código de barras..."
-                                  />
-                                </div>
-                              )}
+                        {manualItemError && (
+                          <div className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-300 text-xs rounded-lg">
+                            ⚠️ {manualItemError}
+                          </div>
+                        )}
 
-                              {/* Cantidad, Precio, Proveedor, Lote, Vencimiento, Total */}
-                              <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                    Cantidad Física *
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="0.01"
-                                    min="0.01"
-                                    value={r.cantidad}
-                                    onChange={(e) =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        cantidad: parseFloat(e.target.value) || 0,
-                                      })
-                                    }
-                                    className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right font-mono font-bold"
-                                  />
-                                </div>
-
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                    Precio Unit. (COP) *
-                                  </label>
-                                  <input
-                                    type="number"
-                                    step="1"
-                                    min="0"
-                                    value={r.costo_unitario}
-                                    onChange={(e) =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        costo_unitario: parseFloat(e.target.value) || 0,
-                                      })
-                                    }
-                                    className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right font-mono"
-                                  />
-                                </div>
-
-                                <div className="col-span-2 sm:col-span-3">
-                                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                    Proveedor *
-                                  </label>
-                                  <input
-                                    type="text"
-                                    list="proveedores-inicial-list"
-                                    value={r.proveedor_nombre}
-                                    onChange={(e) =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        proveedor_nombre: e.target.value,
-                                      })
-                                    }
-                                    placeholder="Nombre del proveedor..."
-                                    className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                                  />
-                                </div>
-
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                    Nº Lote (Opc.)
-                                  </label>
-                                  <input
-                                    type="text"
-                                    value={r.numero_lote}
-                                    onChange={(e) =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        numero_lote: e.target.value,
-                                      })
-                                    }
-                                    placeholder="SALDO-INI"
-                                    className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white font-mono placeholder-slate-600"
-                                  />
-                                </div>
-
-                                <div className="sm:col-span-2">
-                                  <label className="block text-[10px] uppercase text-slate-400 mb-1">
-                                    Vencimiento (Opc.)
-                                  </label>
-                                  <input
-                                    type="date"
-                                    value={r.fecha_vencimiento}
-                                    onChange={(e) =>
-                                      updateRowInList('manual', r.rowKey, {
-                                        fecha_vencimiento: e.target.value,
-                                      })
-                                    }
-                                    className="w-full px-2 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                                  />
-                                </div>
-
-                                <div className="col-span-2 sm:col-span-1 flex flex-col justify-end items-end pb-1">
-                                  <span className="text-[10px] text-slate-500">Total</span>
-                                  <span className="text-xs font-mono font-bold text-emerald-400 whitespace-nowrap">
-                                    {fmtCOP(r.cantidad * Math.max(r.costo_unitario, 0))}
-                                  </span>
-                                </div>
-                              </div>
-
-                              {hasErr && (
-                                <p className="text-[11px] text-red-400 font-medium">
-                                  ⚠️ {r.errores.join(' · ')}
-                                </p>
-                              )}
+                        {/* Selección de Insumo (Existente o Nuevo inline) */}
+                        {manualDraft.es_nuevo_catalogo ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                            <div className="sm:col-span-3">
+                              <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                                Tipo / Prefijo *
+                              </label>
+                              <select
+                                value={manualDraft.tipo_item}
+                                onChange={(e) =>
+                                  updateManualDraft({
+                                    tipo_item: e.target.value as TipoItemInventario,
+                                  })
+                                }
+                                className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                              >
+                                <option value="insumo">Insumo (INS-)</option>
+                                <option value="medicamento">Medicamento (MED-)</option>
+                                <option value="material">Material Lab (MAT-)</option>
+                              </select>
                             </div>
-                          )
-                        })}
+                            <div className="sm:col-span-4">
+                              <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                                Nombre del Insumo / Medicamento *
+                              </label>
+                              <input
+                                type="text"
+                                value={manualDraft.nombre}
+                                onChange={(e) => updateManualDraft({ nombre: e.target.value })}
+                                placeholder="Ej: Anestesia Lidocaína 2%..."
+                                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                                Categoría *
+                              </label>
+                              <select
+                                value={manualDraft.categoria_id}
+                                onChange={(e) => updateManualDraft({ categoria_id: e.target.value })}
+                                className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                              >
+                                {categorias.map((c) => (
+                                  <option key={c.id} value={c.id}>
+                                    {c.nombre}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                                Unidad *
+                              </label>
+                              <select
+                                value={manualDraft.unidad_medida_id}
+                                onChange={(e) =>
+                                  updateManualDraft({ unidad_medida_id: e.target.value })
+                                }
+                                className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                              >
+                                {unidades.map((u) => (
+                                  <option key={u.id} value={u.id}>
+                                    {u.nombre}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                              Insumo / Medicamento existente *
+                            </label>
+                            <InsumoSearchSelect
+                              materials={allMaterials}
+                              value={manualDraft.material_id || ''}
+                              onChange={selectExistingMaterialInManualDraft}
+                              onCreateNew={(typed) =>
+                                updateManualDraft({
+                                  es_nuevo_catalogo: true,
+                                  material_id: null,
+                                  codigo_existente: null,
+                                  nombre: typed || '',
+                                })
+                              }
+                              placeholder="🔍 Buscar por código (INS/MED/MAT), nombre o código de barras..."
+                            />
+                          </div>
+                        )}
+
+                        {/* Cantidad, Precio, Proveedor, Lote, Vencimiento, Total */}
+                        <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                              Cantidad Física *
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0.01"
+                              value={manualDraft.cantidad}
+                              onChange={(e) =>
+                                updateManualDraft({ cantidad: parseFloat(e.target.value) || 0 })
+                              }
+                              className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right font-mono font-bold"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                              Precio Unit. (COP) *
+                            </label>
+                            <input
+                              type="number"
+                              step="1"
+                              min="0"
+                              value={manualDraft.costo_unitario}
+                              onChange={(e) =>
+                                updateManualDraft({
+                                  costo_unitario: parseFloat(e.target.value) || 0,
+                                })
+                              }
+                              className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right font-mono"
+                            />
+                          </div>
+
+                          <div className="col-span-2 sm:col-span-3">
+                            <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                              Proveedor *
+                            </label>
+                            <input
+                              type="text"
+                              list="proveedores-inicial-list"
+                              value={manualDraft.proveedor_nombre}
+                              onChange={(e) =>
+                                updateManualDraft({ proveedor_nombre: e.target.value })
+                              }
+                              placeholder={proveedorDefault || 'Nombre del proveedor...'}
+                              className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                              Nº Lote (Opc.)
+                            </label>
+                            <input
+                              type="text"
+                              value={manualDraft.numero_lote}
+                              onChange={(e) =>
+                                updateManualDraft({ numero_lote: e.target.value.toUpperCase() })
+                              }
+                              placeholder="SALDO-INI"
+                              className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white font-mono placeholder-slate-600"
+                            />
+                          </div>
+
+                          <div className="sm:col-span-2">
+                            <label className="block text-[10px] uppercase text-slate-400 mb-1">
+                              Vencimiento (Opc.)
+                            </label>
+                            <input
+                              type="date"
+                              value={manualDraft.fecha_vencimiento}
+                              onChange={(e) =>
+                                updateManualDraft({ fecha_vencimiento: e.target.value })
+                              }
+                              className="w-full px-2 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                            />
+                          </div>
+
+                          <div className="col-span-2 sm:col-span-1 flex flex-col justify-end items-end pb-1">
+                            <span className="text-[10px] text-slate-500">Total</span>
+                            <span className="text-xs font-mono font-bold text-emerald-400 whitespace-nowrap">
+                              {fmtCOP(
+                                manualDraft.cantidad * Math.max(manualDraft.costo_unitario, 0)
+                              )}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                          <div className="text-[11px] text-slate-400">
+                            {manualFeedback ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>{manualFeedback}</span>
+                              </span>
+                            ) : (
+                              <span>
+                                Cada ítem se suma a la tabla de abajo y el formulario queda limpio para capturar el siguiente.
+                              </span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleAddOrUpdateManualDraft}
+                            className={`inline-flex items-center gap-1.5 px-4 py-2 text-white text-xs font-bold rounded-xl shadow-lg transition-all ${
+                              editingManualKey
+                                ? 'bg-sky-600 hover:bg-sky-500 shadow-sky-600/20'
+                                : 'bg-violet-600 hover:bg-violet-500 shadow-violet-600/20'
+                            }`}
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>
+                              {editingManualKey
+                                ? 'Guardar cambios del ítem'
+                                : 'Agregar Ítem al Corte'}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Tabla compacta de ítems acumulados debajo */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h5 className="text-xs font-bold text-slate-300 flex items-center gap-2">
+                            <span>Ítems agregados a este corte inicial</span>
+                            <span className="px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300 border border-violet-500/35 font-mono text-[11px]">
+                              {manualRows.length}
+                            </span>
+                          </h5>
+                        </div>
+
+                        {manualRows.length === 0 ? (
+                          <div className="py-6 px-4 text-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-xs text-slate-500">
+                            Aún no has agregado ítems a la lista. Diligencia arriba y haz clic en{' '}
+                            <strong className="text-violet-300">Agregar Ítem al Corte</strong> para acumularlos aquí.
+                          </div>
+                        ) : (
+                          <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                            <table className="w-full text-left text-xs text-slate-300">
+                              <thead className="bg-slate-950 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                                <tr>
+                                  <th className="px-3 py-2 text-center w-9">#</th>
+                                  <th className="px-3 py-2">Insumo</th>
+                                  <th className="px-3 py-2">Proveedor</th>
+                                  <th className="px-3 py-2">Lote / Vto</th>
+                                  <th className="px-3 py-2 text-center">Modo</th>
+                                  <th className="px-3 py-2 text-right">Cant.</th>
+                                  <th className="px-3 py-2 text-right">Precio Unit.</th>
+                                  <th className="px-3 py-2 text-right">Total</th>
+                                  <th className="px-3 py-2 text-right w-20">Acciones</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-800/70">
+                                {manualRows.map((r, idx) => (
+                                  <tr
+                                    key={r.rowKey}
+                                    className={
+                                      editingManualKey === r.rowKey
+                                        ? 'bg-sky-500/10'
+                                        : 'hover:bg-slate-800/30'
+                                    }
+                                  >
+                                    <td className="px-3 py-2.5 text-center font-mono text-slate-500 font-bold">
+                                      {idx + 1}
+                                    </td>
+                                    <td className="px-3 py-2.5">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        {r.es_nuevo_catalogo ? (
+                                          <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-500/20 text-sky-300 border border-sky-500/30">
+                                            ✨ NUEVO
+                                          </span>
+                                        ) : (
+                                          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                            {r.codigo_existente}
+                                          </span>
+                                        )}
+                                        <span className="font-medium text-white">{r.nombre}</span>
+                                      </div>
+                                    </td>
+                                    <td className="px-3 py-2.5 text-slate-300">
+                                      {r.proveedor_nombre}
+                                    </td>
+                                    <td className="px-3 py-2.5 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                                      <span>{r.numero_lote || 'SALDO-INI'}</span>
+                                      {r.fecha_vencimiento && (
+                                        <span className="block text-[10px] text-slate-500">
+                                          Vto: {r.fecha_vencimiento.split('-').reverse().join('/')}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                      {r.solo_agotar_existencia ? (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-500/15 text-violet-300 border border-violet-500/35">
+                                          Hasta agotar
+                                        </span>
+                                      ) : (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-800 text-slate-400">
+                                          Normal
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-mono font-bold text-white">
+                                      {r.cantidad}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-mono text-slate-300">
+                                      {fmtCOP(r.costo_unitario)}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-400 whitespace-nowrap">
+                                      {fmtCOP(r.cantidad * Math.max(r.costo_unitario, 0))}
+                                    </td>
+                                    <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleEditManualRow(r)}
+                                          className="p-1.5 text-slate-400 hover:text-sky-400 hover:bg-sky-500/10 rounded-lg"
+                                          title="Editar arriba"
+                                        >
+                                          <Pencil className="w-3.5 h-3.5" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => removeRowInList('manual', r.rowKey)}
+                                          className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg"
+                                          title="Quitar ítem"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}

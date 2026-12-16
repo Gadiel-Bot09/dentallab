@@ -1,6 +1,6 @@
 'use client'
 // src/app/(interno)/solicitudes/nueva/_components/NuevaSolicitudClient.tsx
-import { useState, useTransition } from 'react'
+import { useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
   addDays,
@@ -13,6 +13,7 @@ import {
   startOfWeek,
 } from 'date-fns'
 import { es } from 'date-fns/locale'
+import { Plus, Trash2, CheckCircle2 } from 'lucide-react'
 import type { Area, Farmacia } from '@/types/database'
 import { guardarSolicitudAction } from '../../actions'
 import InsumoSearchSelect from '@/app/(interno)/_components/InsumoSearchSelect'
@@ -20,6 +21,7 @@ import DatePickerInput, {
   parseLocalDate,
   toIsoDate,
 } from '@/app/(interno)/_components/DatePickerInput'
+import { getBadgeClassPorCodigo } from '@/lib/inventario-tipos'
 
 interface MaterialOption {
   id: string
@@ -76,9 +78,16 @@ export default function NuevaSolicitudClient({
 
   const [items, setItems] = useState<SolicitudItemRow[]>(
     initialData?.items && initialData.items.length > 0
-      ? initialData.items
-      : [{ material_id: '', cantidad: 1, observaciones: '' }]
+      ? initialData.items.filter((i) => i.material_id && i.cantidad > 0)
+      : []
   )
+
+  // Barra única de captura rápida (agrega ítem tras ítem debajo sin abrir filas nuevas)
+  const [draftMaterialId, setDraftMaterialId] = useState('')
+  const [draftCantidad, setDraftCantidad] = useState<number>(1)
+  const [draftObs, setDraftObs] = useState('')
+  const [addFeedback, setAddFeedback] = useState<string | null>(null)
+  const qtyInputRef = useRef<HTMLInputElement>(null)
 
   function handlePeriodoInicioChange(newInicio: string) {
     setPeriodoInicio(newInicio)
@@ -149,12 +158,57 @@ export default function NuevaSolicitudClient({
       ? differenceInCalendarDays(parsedFin, parsedInicio) + 1
       : null
 
-  function addItem() {
-    setItems([...items, { material_id: '', cantidad: 1, observaciones: '' }])
+  const draftSelectedMat = materials.find((m) => m.id === draftMaterialId)
+  const draftAvailableStock =
+    farmaciaId && draftMaterialId ? stockMap[farmaciaId]?.[draftMaterialId] ?? 0 : 0
+
+  function addDraftItem(): boolean {
+    setError(null)
+    if (!draftMaterialId) {
+      setError('Selecciona un insumo antes de agregarlo a la lista')
+      return false
+    }
+    const cant = Number(draftCantidad)
+    if (!Number.isFinite(cant) || cant <= 0) {
+      setError('La cantidad a solicitar debe ser mayor a cero')
+      return false
+    }
+
+    const mat = materials.find((m) => m.id === draftMaterialId)
+    const obsTrim = draftObs.trim()
+
+    setItems((prev) => {
+      const existingIdx = prev.findIndex((i) => i.material_id === draftMaterialId)
+      if (existingIdx >= 0) {
+        const next = [...prev]
+        const nuevaCant = Number((next[existingIdx].cantidad + cant).toFixed(2))
+        next[existingIdx] = {
+          ...next[existingIdx],
+          cantidad: nuevaCant,
+          observaciones: obsTrim
+            ? next[existingIdx].observaciones
+              ? `${next[existingIdx].observaciones} · ${obsTrim}`
+              : obsTrim
+            : next[existingIdx].observaciones,
+        }
+        setAddFeedback(
+          `Se sumó +${cant} a ${mat?.nombre || 'insumo'} (Total en pedido: ${nuevaCant})`
+        )
+        return next
+      }
+      setAddFeedback(`Agregado: ${mat?.codigo ?? ''} — ${mat?.nombre ?? 'Insumo'} (×${cant})`)
+      return [...prev, { material_id: draftMaterialId, cantidad: cant, observaciones: obsTrim }]
+    })
+
+    // Limpiar barra de captura para ingresar inmediatamente el siguiente ítem
+    setDraftMaterialId('')
+    setDraftCantidad(1)
+    setDraftObs('')
+    return true
   }
 
   function removeItem(index: number) {
-    setItems(items.filter((_, i) => i !== index))
+    setItems((prev) => prev.filter((_, i) => i !== index))
   }
 
   function updateItem<K extends keyof SolicitudItemRow>(
@@ -162,9 +216,11 @@ export default function NuevaSolicitudClient({
     field: K,
     value: SolicitudItemRow[K]
   ) {
-    const next = [...items]
-    next[index] = { ...next[index], [field]: value }
-    setItems(next)
+    setItems((prev) => {
+      const next = [...prev]
+      next[index] = { ...next[index], [field]: value }
+      return next
+    })
   }
 
   async function handleSubmit(enviar: boolean) {
@@ -187,16 +243,40 @@ export default function NuevaSolicitudClient({
       return
     }
 
-    const validItems = items.filter((i) => i.material_id && i.cantidad > 0)
-    if (validItems.length === 0) {
-      setError('Debes agregar al menos un insumo con cantidad mayor a cero')
-      return
+    // Si el usuario dejó un insumo seleccionado en la barra superior sin darle "Agregar", lo incluimos automáticamente
+    const mergedItems: SolicitudItemRow[] = items
+      .filter((i) => i.material_id && i.cantidad > 0)
+      .map((i) => ({ ...i }))
+
+    if (draftMaterialId) {
+      const cant = Number(draftCantidad)
+      if (!Number.isFinite(cant) || cant <= 0) {
+        setError('La cantidad del insumo seleccionado debe ser mayor a cero')
+        return
+      }
+      const existingIdx = mergedItems.findIndex((i) => i.material_id === draftMaterialId)
+      const obsTrim = draftObs.trim()
+      if (existingIdx >= 0) {
+        mergedItems[existingIdx] = {
+          ...mergedItems[existingIdx],
+          cantidad: Number((mergedItems[existingIdx].cantidad + cant).toFixed(2)),
+          observaciones: obsTrim
+            ? mergedItems[existingIdx].observaciones
+              ? `${mergedItems[existingIdx].observaciones} · ${obsTrim}`
+              : obsTrim
+            : mergedItems[existingIdx].observaciones,
+        }
+      } else {
+        mergedItems.push({
+          material_id: draftMaterialId,
+          cantidad: cant,
+          observaciones: obsTrim,
+        })
+      }
     }
 
-    // Verificar repetidos
-    const setMat = new Set(validItems.map((i) => i.material_id))
-    if (setMat.size !== validItems.length) {
-      setError('Tienes insumos duplicados en la lista. Por favor agrúpalos en una sola fila.')
+    if (mergedItems.length === 0) {
+      setError('Debes agregar al menos un insumo con cantidad mayor a cero')
       return
     }
 
@@ -209,7 +289,7 @@ export default function NuevaSolicitudClient({
         periodoInicio: tipo !== 'puntual' ? periodoInicio : null,
         periodoFin: tipo !== 'puntual' ? periodoFin : null,
         observaciones: observaciones || null,
-        items: validItems,
+        items: mergedItems,
         enviar,
       })
 
@@ -429,108 +509,253 @@ export default function NuevaSolicitudClient({
         </div>
       </div>
 
-      {/* Tabla de Insumos */}
-      <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 space-y-4">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+      {/* Captura Única + Lista Acumulada de Insumos */}
+      <div className="bg-slate-900/60 p-6 rounded-2xl border border-slate-800 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
           <div>
             <h3 className="text-base font-bold text-white flex items-center gap-2">
               <span>📦</span>
               <span>Insumos Solicitados</span>
+              <span className="px-2 py-0.5 rounded-full text-xs font-mono bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                {items.length} ítem{items.length === 1 ? '' : 's'}
+              </span>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              El stock disponible indicado corresponde a la farmacia seleccionada.
+              Elige el insumo, escribe la cantidad y haz clic en <strong className="text-sky-300">Agregar</strong> (o presiona <kbd className="px-1 py-0.5 rounded bg-slate-800 text-[10px] font-mono text-slate-200">Enter</kbd>) para ir sumando ítems debajo sin abrir nuevas filas.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={addItem}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-500/20 hover:bg-sky-500/30 text-sky-400 border border-sky-500/30 rounded-xl text-xs font-medium transition-colors"
-          >
-            <span>➕</span>
-            <span>Agregar Insumo</span>
-          </button>
+          {addFeedback && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-medium">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>{addFeedback}</span>
+            </div>
+          )}
         </div>
 
-        <div className="space-y-2.5">
-          {items.map((item, idx) => {
-            const selectedMat = materials.find((m) => m.id === item.material_id)
-            const availableStock =
-              farmaciaId && item.material_id
-                ? stockMap[farmaciaId]?.[item.material_id] ?? 0
-                : 0
+        {/* Barra fija de captura rápida */}
+        <div className="p-4 rounded-xl bg-slate-950/90 border border-sky-500/30 space-y-3">
+          <div className="grid grid-cols-12 gap-3 items-end">
+            <div className="col-span-12 sm:col-span-5">
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Insumo / Medicamento <span className="text-red-400">*</span>
+              </label>
+              <InsumoSearchSelect
+                materials={availableMaterials}
+                value={draftMaterialId}
+                onChange={(matId) => {
+                  setDraftMaterialId(matId)
+                  setError(null)
+                  if (matId) {
+                    setTimeout(() => qtyInputRef.current?.select(), 30)
+                  }
+                }}
+                stockMap={farmaciaId ? stockMap[farmaciaId] : undefined}
+                placeholder="🔍 Buscar por código (INS/MED/MAT) o nombre..."
+              />
+            </div>
 
-            return (
-              <div
-                key={idx}
-                className="grid grid-cols-12 gap-2.5 items-start bg-slate-950/70 p-3 rounded-xl border border-slate-800/80"
+            <div className="col-span-5 sm:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Cantidad <span className="text-red-400">*</span>
+              </label>
+              <input
+                ref={qtyInputRef}
+                type="number"
+                step="0.01"
+                min="0.01"
+                value={draftCantidad}
+                onChange={(e) => setDraftCantidad(parseFloat(e.target.value) || 0)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addDraftItem()
+                  }
+                }}
+                placeholder="1"
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-lg text-sm text-white text-right font-mono font-bold focus:outline-none"
+              />
+            </div>
+
+            <div className="col-span-7 sm:col-span-3">
+              <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+                Detalle / Nota (Opcional)
+              </label>
+              <input
+                type="text"
+                value={draftObs}
+                onChange={(e) => setDraftObs(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addDraftItem()
+                  }
+                }}
+                placeholder="Ej: Calibre 21, talla M..."
+                className="w-full px-3 py-2 bg-slate-900 border border-slate-700 focus:border-sky-500 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none"
+              />
+            </div>
+
+            <div className="col-span-12 sm:col-span-2">
+              <button
+                type="button"
+                onClick={addDraftItem}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-sky-500 hover:bg-sky-400 text-white font-bold text-xs rounded-lg shadow-lg shadow-sky-500/20 transition-all h-[38px]"
               >
-                {/* Selector de Insumo con Buscador */}
-                <div className="col-span-12 sm:col-span-5">
-                  <label className="block text-[11px] text-slate-400 mb-1">
-                    Insumo <span className="text-red-400">*</span>
-                  </label>
-                  <InsumoSearchSelect
-                    materials={availableMaterials}
-                    value={item.material_id}
-                    onChange={(matId) => updateItem(idx, 'material_id', matId)}
-                    stockMap={farmaciaId ? stockMap[farmaciaId] : undefined}
-                    placeholder="🔍 Buscar por código (ej: MAT-0001) o nombre..."
-                  />
-                  {selectedMat && (
-                    <div className="flex items-center gap-2 mt-1 text-[11px]">
-                      <span className="text-slate-500">Unidad: {selectedMat.unidad_medida?.nombre || 'Und'}</span>
-                      <span className="text-slate-600">·</span>
-                      <span className={availableStock > 0 ? 'text-emerald-400' : 'text-red-400 font-semibold'}>
-                        Stock Farmacia: {availableStock} {selectedMat.unidad_medida?.abreviatura || 'Und'}
-                      </span>
-                    </div>
-                  )}
-                </div>
+                <Plus className="w-4 h-4" />
+                <span>Agregar</span>
+              </button>
+            </div>
+          </div>
 
-                {/* Cantidad Solicitada */}
-                <div className="col-span-6 sm:col-span-2">
-                  <label className="block text-[11px] text-slate-400 mb-1">Cantidad</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    value={item.cantidad}
-                    onChange={(e) => updateItem(idx, 'cantidad', parseFloat(e.target.value) || 0)}
-                    placeholder="1"
-                    required
-                    className="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right font-bold"
-                  />
-                </div>
-
-                {/* Observación específica */}
-                <div className="col-span-5 sm:col-span-4">
-                  <label className="block text-[11px] text-slate-400 mb-1">Detalle / Nota</label>
-                  <input
-                    type="text"
-                    value={item.observaciones}
-                    onChange={(e) => updateItem(idx, 'observaciones', e.target.value)}
-                    placeholder="Ej: Calibre 21, color A2, etc."
-                    className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
-                  />
-                </div>
-
-                {/* Quitar fila */}
-                <div className="col-span-1 text-center pt-6">
-                  {items.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => removeItem(idx)}
-                      className="text-red-400 hover:text-red-300 p-1"
-                      title="Quitar de la lista"
-                    >
-                      ✕
-                    </button>
-                  )}
-                </div>
-              </div>
-            )
-          })}
+          {draftSelectedMat && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] pt-1 border-t border-slate-800/80">
+              <span className="text-slate-400">
+                Seleccionado: <strong className="text-white">{draftSelectedMat.nombre}</strong>
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-slate-400">
+                Unidad: {draftSelectedMat.unidad_medida?.nombre || 'Und'}
+              </span>
+              <span className="text-slate-600">·</span>
+              <span
+                className={
+                  draftAvailableStock > 0
+                    ? 'text-emerald-400 font-semibold'
+                    : 'text-red-400 font-semibold'
+                }
+              >
+                Stock Farmacia: {draftAvailableStock}{' '}
+                {draftSelectedMat.unidad_medida?.abreviatura || 'Und'}
+              </span>
+            </div>
+          )}
         </div>
+
+        {/* Tabla compacta de ítems acumulados debajo */}
+        {items.length === 0 ? (
+          <div className="py-10 px-4 text-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-slate-500 text-xs">
+            Aún no has agregado insumos a la lista. Selecciona un insumo arriba y haz clic en{' '}
+            <strong className="text-sky-400">Agregar</strong> para irlos acumulando aquí debajo.
+          </div>
+        ) : (
+          <div className="overflow-x-auto border border-slate-800 rounded-xl">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="px-3 py-2.5 w-10 text-center">#</th>
+                  <th className="px-3 py-2.5">Insumo / Código</th>
+                  <th className="px-3 py-2.5 text-center">Stock Farmacia</th>
+                  <th className="px-3 py-2.5 w-36 text-center">Cantidad</th>
+                  <th className="px-3 py-2.5 min-w-[180px]">Detalle / Nota</th>
+                  <th className="px-3 py-2.5 w-12 text-right"></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {items.map((item, idx) => {
+                  const mat = materials.find((m) => m.id === item.material_id)
+                  const avail =
+                    farmaciaId && item.material_id
+                      ? stockMap[farmaciaId]?.[item.material_id] ?? 0
+                      : 0
+                  const exceedsStock = item.cantidad > avail
+                  const unitLabel = mat?.unidad_medida?.abreviatura || mat?.unidad_medida?.nombre || 'Und'
+
+                  return (
+                    <tr key={`${item.material_id}-${idx}`} className="hover:bg-slate-800/30 transition-colors">
+                      <td className="px-3 py-2.5 text-center font-mono text-slate-500 font-bold">
+                        {idx + 1}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border ${getBadgeClassPorCodigo(
+                              mat?.codigo
+                            )}`}
+                          >
+                            {mat?.codigo || '—'}
+                          </span>
+                          <span className="font-medium text-white">{mat?.nombre || 'Insumo'}</span>
+                          <span className="text-[10px] text-slate-500">({unitLabel})</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-center font-mono whitespace-nowrap">
+                        <span
+                          className={
+                            avail <= 0
+                              ? 'text-red-400 font-semibold'
+                              : exceedsStock
+                              ? 'text-amber-400 font-semibold'
+                              : 'text-emerald-400'
+                          }
+                        >
+                          {avail} {unitLabel}
+                        </span>
+                        {exceedsStock && (
+                          <span className="block text-[9px] text-amber-400">
+                            Supera stock
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateItem(idx, 'cantidad', Math.max(1, Number((item.cantidad - 1).toFixed(2))))
+                            }
+                            className="w-6 h-7 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold"
+                            title="Disminuir"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0.01"
+                            value={item.cantidad}
+                            onChange={(e) =>
+                              updateItem(idx, 'cantidad', parseFloat(e.target.value) || 0)
+                            }
+                            className="w-16 px-2 py-1 bg-slate-950 border border-slate-700 rounded text-xs text-white text-right font-mono font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateItem(idx, 'cantidad', Number((item.cantidad + 1).toFixed(2)))
+                            }
+                            className="w-6 h-7 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold"
+                            title="Aumentar"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <input
+                          type="text"
+                          value={item.observaciones}
+                          onChange={(e) => updateItem(idx, 'observaciones', e.target.value)}
+                          placeholder="Agregar nota..."
+                          className="w-full px-2.5 py-1 bg-slate-950 border border-slate-800 focus:border-slate-600 rounded text-xs text-white placeholder-slate-600 focus:outline-none"
+                        />
+                      </td>
+                      <td className="px-3 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => removeItem(idx)}
+                          className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                          title="Quitar de la lista"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Botones de Envío */}

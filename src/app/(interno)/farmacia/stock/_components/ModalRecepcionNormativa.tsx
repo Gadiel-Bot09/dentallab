@@ -1,6 +1,7 @@
 'use client'
 // src/app/(interno)/farmacia/stock/_components/ModalRecepcionNormativa.tsx
 import { useState, useTransition, useMemo, useRef, useEffect } from 'react'
+import { Plus, Pencil, Trash2, CheckCircle2, RotateCcw } from 'lucide-react'
 import type { Farmacia } from '@/types/database'
 import {
   CONDICION_ALMACENAMIENTO_LABELS,
@@ -14,6 +15,7 @@ import {
 } from '@/types/farmacia'
 import InsumoSearchSelect, { type MaterialSearchOption } from '@/app/(interno)/_components/InsumoSearchSelect'
 import CrearInsumoRapidoModal, { type CrearInsumoInitialData } from '@/components/modals/CrearInsumoRapidoModal'
+import { getBadgeClassPorCodigo } from '@/lib/inventario-tipos'
 import {
   crearProveedorAction,
   obtenerDetalleRecepcionAction,
@@ -116,9 +118,8 @@ export default function ModalRecepcionNormativa({
   // Modal de creación rápida de insumo nuevo
   const [nuevoInsumoModal, setNuevoInsumoModal] = useState<{
     open: boolean
-    targetRowIdx: number
     initialData?: CrearInsumoInitialData
-  }>({ open: false, targetRowIdx: 0 })
+  }>({ open: false })
 
   // Proveedores
   const [proveedores, setProveedores] = useState<Proveedor[]>(initialProveedores)
@@ -155,12 +156,16 @@ export default function ModalRecepcionNormativa({
     type: 'ok' | 'warn'
     text: string
     unknownCode?: string
-    targetRowIdx?: number
   } | null>(null)
   const barcodeRef = useRef<HTMLInputElement>(null)
+  const loteInputRef = useRef<HTMLInputElement>(null)
 
-  // Ítems
-  const [rows, setRows] = useState<EntradaRow[]>([createEmptyRow()])
+  // Captura única (draft) + lista acumulada de ítems (items) + edición inline
+  const [draft, setDraft] = useState<EntradaRow>(createEmptyRow())
+  const [items, setItems] = useState<EntradaRow[]>([])
+  const [editingIndex, setEditingIndex] = useState<number | null>(null)
+  const [itemError, setItemError] = useState<string | null>(null)
+  const [itemSuccessMsg, setItemSuccessMsg] = useState<string | null>(null)
 
   // Estado post-guardado para descarga inmediata de Acta PDF
   const [completedActa, setCompletedActa] = useState<{
@@ -171,9 +176,16 @@ export default function ModalRecepcionNormativa({
   } | null>(null)
   const [downloadingPdf, setDownloadingPdf] = useState(false)
 
-  // Totales financieros en vivo
+  // Totales financieros en vivo (incluye ítems agregados + borrador activo si tiene insumo)
   const totales = useMemo(() => {
-    return rows.reduce(
+    const combined: EntradaRow[] =
+      editingIndex !== null
+        ? items.map((it, idx) => (idx === editingIndex ? draft : it))
+        : draft.material_id
+        ? [...items, draft]
+        : items
+
+    return combined.reduce(
       (acc, r) => {
         if (!r.material_id) return acc
         const c = calcLinea(r)
@@ -187,19 +199,18 @@ export default function ModalRecepcionNormativa({
       },
       { subtotal: 0, descuento: 0, iva: 0, total: 0, itemsValidos: 0 }
     )
-  }, [rows])
+  }, [items, draft, editingIndex])
 
-  function applyMaterialToRow(idx: number, matId: string, mat?: MaterialSearchOption) {
-    setRows((prev) => {
-      const copy = [...prev]
+  function applyMaterialToDraft(matId: string, mat?: MaterialSearchOption) {
+    setItemError(null)
+    setDraft((prev) => {
       if (!matId || !mat) {
-        copy[idx] = { ...copy[idx], material_id: '' }
-        return copy
+        return { ...prev, material_id: '' }
       }
-      copy[idx] = {
-        ...copy[idx],
+      return {
+        ...prev,
         material_id: matId,
-        codigo_barras: mat.codigo_barras || copy[idx].codigo_barras || '',
+        codigo_barras: mat.codigo_barras || prev.codigo_barras || '',
         registro_sanitario: mat.registro_sanitario || '',
         laboratorio_fabricante: mat.laboratorio_fabricante || '',
         presentacion: mat.presentacion_comercial || '',
@@ -214,16 +225,94 @@ export default function ModalRecepcionNormativa({
         requiere_lote: mat.requiere_lote ?? true,
         requiere_vencimiento: mat.requiere_vencimiento ?? true,
       }
-      return copy
     })
   }
 
-  function updateRow<K extends keyof EntradaRow>(idx: number, field: K, value: EntradaRow[K]) {
-    setRows((prev) => {
-      const copy = [...prev]
-      copy[idx] = { ...copy[idx], [field]: value }
-      return copy
-    })
+  function updateDraft<K extends keyof EntradaRow>(field: K, value: EntradaRow[K]) {
+    setItemError(null)
+    setDraft((prev) => ({ ...prev, [field]: value }))
+  }
+
+  function validateEntryRow(r: EntradaRow, fallbackLabel = 'el ítem'): string | null {
+    const mat = materials.find((m) => m.id === r.material_id)
+    const nombre = mat?.nombre || fallbackLabel
+    if (!r.material_id) {
+      return 'Debes seleccionar un insumo o material antes de agregarlo'
+    }
+    if (r.cantidad <= 0) {
+      return `La cantidad de "${nombre}" debe ser mayor a cero`
+    }
+    if (r.costo_unitario < 0) {
+      return `El costo unitario de "${nombre}" no puede ser negativo`
+    }
+    if (r.requiere_lote && !r.numero_lote.trim()) {
+      return `El insumo "${nombre}" requiere número de lote normativo`
+    }
+    if (r.requiere_vencimiento && !r.fecha_vencimiento) {
+      return `El insumo "${nombre}" requiere fecha de vencimiento`
+    }
+    if (
+      r.fecha_vencimiento &&
+      r.cumple_especificaciones &&
+      dictamen !== 'cuarentena' &&
+      dictamen !== 'rechazado'
+    ) {
+      const evalVto = evaluarVencimiento(r.fecha_vencimiento)
+      if (evalVto.nivel === 'vencido') {
+        return `"${nombre}" (Lote ${r.numero_lote || 'S/N'}) tiene fecha vencida (${r.fecha_vencimiento}). Desmarca "Cumple inspección" para ingresarlo en Cuarentena o cambia el dictamen a Rechazado.`
+      }
+    }
+    return null
+  }
+
+  function handleAddOrUpdateDraft() {
+    setError(null)
+    setItemError(null)
+    const errMsg = validateEntryRow(draft)
+    if (errMsg) {
+      setItemError(errMsg)
+      return
+    }
+
+    const mat = materials.find((m) => m.id === draft.material_id)
+    if (editingIndex !== null) {
+      setItems((prev) => prev.map((it, idx) => (idx === editingIndex ? { ...draft } : it)))
+      setItemSuccessMsg(
+        `Actualizado ítem #${editingIndex + 1}: ${mat?.codigo ?? ''} — ${mat?.nombre ?? 'Insumo'}`
+      )
+      setEditingIndex(null)
+    } else {
+      setItems((prev) => [...prev, { ...draft }])
+      setItemSuccessMsg(
+        `Agregado a la recepción: ${mat?.codigo ?? ''} — ${mat?.nombre ?? 'Insumo'} (×${draft.cantidad})`
+      )
+    }
+
+    setDraft(createEmptyRow())
+    setBarcodeFeedback(null)
+  }
+
+  function handleStartEditItem(idx: number) {
+    setItemError(null)
+    setError(null)
+    setDraft({ ...items[idx] })
+    setEditingIndex(idx)
+  }
+
+  function handleCancelEdit() {
+    setEditingIndex(null)
+    setItemError(null)
+    setDraft(createEmptyRow())
+  }
+
+  function handleRemoveItem(idx: number) {
+    setItems((prev) => prev.filter((_, i) => i !== idx))
+    if (editingIndex === idx) {
+      setEditingIndex(null)
+      setDraft(createEmptyRow())
+    } else if (editingIndex !== null && idx < editingIndex) {
+      setEditingIndex(editingIndex - 1)
+    }
   }
 
   // Manejo de escáner de código de barras (EAN / GS1 / código interno)
@@ -240,57 +329,63 @@ export default function ModalRecepcionNormativa({
     )
 
     if (found) {
-      // Buscar primera fila vacía o agregar una nueva
-      const emptyIdx = rows.findIndex((r) => !r.material_id)
-      if (emptyIdx >= 0) {
-        applyMaterialToRow(emptyIdx, found.id, found)
-      } else {
-        const newRow = createEmptyRow()
-        const nextIdx = rows.length
-        setRows((prev) => [...prev, newRow])
-        setTimeout(() => applyMaterialToRow(nextIdx, found.id, found), 0)
+      // Si el borrador actual ya está completo y válido, lo baja automáticamente a la tabla para agilizar escaneo continuo
+      if (draft.material_id && editingIndex === null && !validateEntryRow(draft)) {
+        setItems((prev) => [...prev, { ...draft }])
       }
+      setEditingIndex(null)
+      setDraft({
+        ...createEmptyRow(),
+        material_id: found.id,
+        codigo_barras: found.codigo_barras || code,
+        registro_sanitario: found.registro_sanitario || '',
+        laboratorio_fabricante: found.laboratorio_fabricante || '',
+        presentacion: found.presentacion_comercial || '',
+        costo_unitario: found.precio_unitario || 0,
+        iva_porcentaje: found.iva_porcentaje ?? 0,
+        precio_venta_sugerido:
+          found.precio_venta_referencia && found.precio_venta_referencia > 0
+            ? String(found.precio_venta_referencia)
+            : '',
+        condiciones_almacenamiento:
+          (found.condiciones_almacenamiento as CondicionAlmacenamiento) || 'ambiente',
+        requiere_lote: found.requiere_lote ?? true,
+        requiere_vencimiento: found.requiere_vencimiento ?? true,
+      })
       setBarcodeFeedback({
         type: 'ok',
-        text: `Agregado: ${found.codigo} — ${found.nombre}`,
+        text: `Cargado en captura: ${found.codigo} — ${found.nombre}`,
       })
       setBarcodeInput('')
+      setTimeout(() => loteInputRef.current?.focus(), 30)
     } else {
-      // Si hay una fila vacía o sin código de barras, le pre-llenamos el código de barras escaneado
-      const targetIdx = rows.findIndex((r) => !r.codigo_barras)
-      const resolvedIdx = targetIdx >= 0 ? targetIdx : 0
-      if (targetIdx >= 0) {
-        updateRow(targetIdx, 'codigo_barras', code)
-      }
+      setDraft((prev) => ({ ...prev, codigo_barras: code }))
       setBarcodeFeedback({
         type: 'warn',
         text: `Código "${code}" no encontrado en catálogo.`,
         unknownCode: code,
-        targetRowIdx: resolvedIdx,
       })
       setBarcodeInput('')
     }
   }
 
-  function openCrearInsumo(rowIdx: number, initialName = '', initialBarcode = '') {
-    const currentRow = rows[rowIdx]
+  function openCrearInsumo(initialName = '', initialBarcode = '') {
     setNuevoInsumoModal({
       open: true,
-      targetRowIdx: rowIdx,
       initialData: {
         nombre: initialName,
         tipo_item: 'insumo',
-        codigo_barras: initialBarcode || currentRow?.codigo_barras || '',
-        registro_sanitario: currentRow?.registro_sanitario || '',
-        laboratorio_fabricante: currentRow?.laboratorio_fabricante || '',
-        presentacion_comercial: currentRow?.presentacion || '',
-        condiciones_almacenamiento: currentRow?.condiciones_almacenamiento || 'ambiente',
-        iva_porcentaje: currentRow?.iva_porcentaje ?? 0,
+        codigo_barras: initialBarcode || draft.codigo_barras || '',
+        registro_sanitario: draft.registro_sanitario || '',
+        laboratorio_fabricante: draft.laboratorio_fabricante || '',
+        presentacion_comercial: draft.presentacion || '',
+        condiciones_almacenamiento: draft.condiciones_almacenamiento || 'ambiente',
+        iva_porcentaje: draft.iva_porcentaje ?? 0,
       },
     })
   }
 
-  // Atajo Alt + N o F2 dentro del modal de recepción -> abre registro rápido para la fila libre actual
+  // Atajo Alt + N o F2 dentro del modal de recepción -> abre registro rápido para el formulario de captura actual
   useEffect(() => {
     function handleRecepcionKeyDown(e: KeyboardEvent) {
       if (nuevoInsumoModal.open || completedActa) return
@@ -299,42 +394,32 @@ export default function ModalRecepcionNormativa({
       if (!isAltN && !isF2) return
 
       e.preventDefault()
-      const emptyIdx = rows.findIndex((r) => !r.material_id)
-      openCrearInsumo(emptyIdx >= 0 ? emptyIdx : rows.length - 1)
+      openCrearInsumo()
     }
     window.addEventListener('keydown', handleRecepcionKeyDown)
     return () => window.removeEventListener('keydown', handleRecepcionKeyDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nuevoInsumoModal.open, completedActa, rows])
+  }, [nuevoInsumoModal.open, completedActa, draft])
 
   function handleInsumoCreated(created: MaterialSearchOption) {
     setMaterials((prev) =>
       [...prev, created].sort((a, b) => a.nombre.localeCompare(b.nombre))
     )
 
-    // Seleccionar automáticamente el nuevo insumo en la fila objetivo conservando lote/cant/costo si ya los escribió
-    const targetIdx = nuevoInsumoModal.targetRowIdx
-    setRows((prev) => {
-      const copy = [...prev]
-      if (!copy[targetIdx]) {
-        copy.push(createEmptyRow())
-      }
-      const existing = copy[targetIdx] || createEmptyRow()
-      copy[targetIdx] = {
-        ...existing,
-        material_id: created.id,
-        codigo_barras: created.codigo_barras || existing.codigo_barras || '',
-        registro_sanitario: created.registro_sanitario || existing.registro_sanitario || '',
-        laboratorio_fabricante: created.laboratorio_fabricante || existing.laboratorio_fabricante || '',
-        presentacion: created.presentacion_comercial || existing.presentacion || '',
-        iva_porcentaje: created.iva_porcentaje ?? existing.iva_porcentaje,
-        condiciones_almacenamiento:
-          (created.condiciones_almacenamiento as CondicionAlmacenamiento) || existing.condiciones_almacenamiento,
-        requiere_lote: created.requiere_lote ?? true,
-        requiere_vencimiento: created.requiere_vencimiento ?? true,
-      }
-      return copy
-    })
+    // Seleccionar automáticamente el nuevo insumo en la caja de captura conservando lote/cant/costo si ya los escribió
+    setDraft((prev) => ({
+      ...prev,
+      material_id: created.id,
+      codigo_barras: created.codigo_barras || prev.codigo_barras || '',
+      registro_sanitario: created.registro_sanitario || prev.registro_sanitario || '',
+      laboratorio_fabricante: created.laboratorio_fabricante || prev.laboratorio_fabricante || '',
+      presentacion: created.presentacion_comercial || prev.presentacion || '',
+      iva_porcentaje: created.iva_porcentaje ?? prev.iva_porcentaje,
+      condiciones_almacenamiento:
+        (created.condiciones_almacenamiento as CondicionAlmacenamiento) || prev.condiciones_almacenamiento,
+      requiere_lote: created.requiere_lote ?? true,
+      requiere_vencimiento: created.requiere_vencimiento ?? true,
+    }))
 
     setBarcodeFeedback({
       type: 'ok',
@@ -366,48 +451,32 @@ export default function ModalRecepcionNormativa({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     setError(null)
+    setItemError(null)
 
     if (!farmacia?.id) {
       setError('No hay una farmacia destino seleccionada')
       return
     }
 
-    const activeRows = rows.filter((r) => r.material_id)
+    // Incluir automáticamente el ítem en captura si el usuario llenó un insumo y le dio Confirmar directo
+    const activeRows: EntradaRow[] =
+      editingIndex !== null
+        ? items.map((it, idx) => (idx === editingIndex ? draft : it))
+        : draft.material_id
+        ? [...items, draft]
+        : [...items]
+
     if (activeRows.length === 0) {
-      setError('Debes seleccionar al menos un insumo para registrar el ingreso')
+      setError('Debes agregar al menos un insumo para registrar el ingreso')
       return
     }
 
     // Validaciones normativas previas en cliente para feedback inmediato
     for (let i = 0; i < activeRows.length; i++) {
-      const r = activeRows[i]
-      const mat = materials.find((m) => m.id === r.material_id)
-      const nombre = mat?.nombre || `Ítem #${i + 1}`
-
-      if (r.cantidad <= 0) {
-        setError(`La cantidad de "${nombre}" debe ser mayor a cero`)
+      const errMsg = validateEntryRow(activeRows[i], `Ítem #${i + 1}`)
+      if (errMsg) {
+        setError(errMsg)
         return
-      }
-      if (r.costo_unitario < 0) {
-        setError(`El costo unitario de "${nombre}" no puede ser negativo`)
-        return
-      }
-      if (r.requiere_lote && !r.numero_lote.trim()) {
-        setError(`El insumo "${nombre}" requiere número de lote normativo`)
-        return
-      }
-      if (r.requiere_vencimiento && !r.fecha_vencimiento) {
-        setError(`El insumo "${nombre}" requiere fecha de vencimiento`)
-        return
-      }
-      if (r.fecha_vencimiento && r.cumple_especificaciones && dictamen !== 'cuarentena' && dictamen !== 'rechazado') {
-        const evalVto = evaluarVencimiento(r.fecha_vencimiento)
-        if (evalVto.nivel === 'vencido') {
-          setError(
-            `"${nombre}" (Lote ${r.numero_lote || 'S/N'}) tiene fecha vencida (${r.fecha_vencimiento}). Desmarca "Cumple inspección" para ingresarlo en Cuarentena o cambia el dictamen a Rechazado.`
-          )
-          return
-        }
       }
     }
 
@@ -687,11 +756,13 @@ export default function ModalRecepcionNormativa({
                   onChange={(e) => setTipoDoc(e.target.value as TipoDocumentoRecepcion)}
                   className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
                 >
-                  {Object.entries(TIPO_DOC_RECEPCION_LABELS).map(([k, label]) => (
-                    <option key={k} value={k}>
-                      {label}
-                    </option>
-                  ))}
+                  {Object.entries(TIPO_DOC_RECEPCION_LABELS)
+                    .filter(([k]) => k !== 'inventario_inicial')
+                    .map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -830,10 +901,7 @@ export default function ModalRecepcionNormativa({
                 </label>
                 <button
                   type="button"
-                  onClick={() => {
-                    const emptyIdx = rows.findIndex((r) => !r.material_id)
-                    openCrearInsumo(emptyIdx >= 0 ? emptyIdx : 0)
-                  }}
+                  onClick={() => openCrearInsumo()}
                   title="Atajo de teclado: Alt + N o F2"
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-400 border border-sky-500/30 rounded-lg text-xs font-semibold transition-colors"
                 >
@@ -841,13 +909,6 @@ export default function ModalRecepcionNormativa({
                   <kbd className="px-1 py-0.5 rounded bg-slate-950/90 border border-sky-500/30 text-[10px] font-mono text-sky-300">
                     Alt+N
                   </kbd>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setRows((prev) => [...prev, createEmptyRow()])}
-                  className="px-3 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 rounded-lg text-xs font-semibold transition-colors"
-                >
-                  + Agregar fila
                 </button>
               </div>
             </div>
@@ -879,13 +940,7 @@ export default function ModalRecepcionNormativa({
                   {barcodeFeedback.unknownCode && (
                     <button
                       type="button"
-                      onClick={() =>
-                        openCrearInsumo(
-                          barcodeFeedback.targetRowIdx ?? 0,
-                          '',
-                          barcodeFeedback.unknownCode
-                        )
-                      }
+                      onClick={() => openCrearInsumo('', barcodeFeedback.unknownCode)}
                       className="px-2 py-0.5 bg-sky-600 hover:bg-sky-500 text-white rounded font-semibold transition-colors"
                     >
                       + Crear insumo con este código
@@ -895,303 +950,497 @@ export default function ModalRecepcionNormativa({
               )}
             </div>
 
-            {/* Tarjetas de cada ítem */}
-            <div className="space-y-3">
-              {rows.map((row, idx) => {
-                const linea = calcLinea(row)
-                const vtoEval = row.fecha_vencimiento ? evaluarVencimiento(row.fecha_vencimiento) : null
+            {/* CAJA ÚNICA DE CAPTURA / EDICIÓN DE ÍTEM */}
+            {(() => {
+              const linea = calcLinea(draft)
+              const vtoEval = draft.fecha_vencimiento ? evaluarVencimiento(draft.fecha_vencimiento) : null
 
-                return (
-                  <div
-                    key={idx}
-                    className={`p-3.5 rounded-xl border space-y-3 transition-colors ${
-                      !row.cumple_especificaciones
-                        ? 'bg-amber-950/15 border-amber-500/40'
-                        : vtoEval?.nivel === 'vencido'
-                        ? 'bg-red-950/15 border-red-500/40'
-                        : 'bg-slate-950/70 border-slate-800'
-                    }`}
-                  >
-                    {/* Cabecera de fila */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-mono text-[11px] font-bold">
-                          #{idx + 1}
+              return (
+                <div
+                  className={`p-4 rounded-xl border space-y-3 transition-colors ${
+                    editingIndex !== null
+                      ? 'bg-sky-950/20 border-sky-500/50'
+                      : !draft.cumple_especificaciones
+                      ? 'bg-amber-950/15 border-amber-500/40'
+                      : vtoEval?.nivel === 'vencido'
+                      ? 'bg-red-950/15 border-red-500/40'
+                      : 'bg-slate-950/85 border-emerald-500/30'
+                  }`}
+                >
+                  {/* Cabecera de la caja de captura */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-md font-semibold text-[11px] border ${
+                          editingIndex !== null
+                            ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        }`}
+                      >
+                        {editingIndex !== null
+                          ? `✏️ Editando ítem #${editingIndex + 1}`
+                          : `➕ Capturar ítem #${items.length + 1}`}
+                      </span>
+                      {vtoEval && (
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${vtoEval.badgeClass}`}>
+                          {vtoEval.label}
                         </span>
-                        {vtoEval && (
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${vtoEval.badgeClass}`}>
-                            {vtoEval.label}
-                          </span>
-                        )}
-                        {!row.cumple_especificaciones && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
-                            ⚠️ Ingresará a CUARENTENA
-                          </span>
-                        )}
-                      </div>
+                      )}
+                      {!draft.cumple_especificaciones && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                          ⚠️ Ingresará a CUARENTENA
+                        </span>
+                      )}
+                    </div>
 
-                      <div className="flex items-center gap-3">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={row.cumple_especificaciones}
-                            onChange={(e) => updateRow(idx, 'cumple_especificaciones', e.target.checked)}
-                            className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draft.cumple_especificaciones}
+                          onChange={(e) => updateDraft('cumple_especificaciones', e.target.checked)}
+                          className="rounded border-slate-600 bg-slate-900 text-emerald-500"
+                        />
+                        <span>Cumple inspección física</span>
+                      </label>
+
+                      {editingIndex !== null && (
+                        <button
+                          type="button"
+                          onClick={handleCancelEdit}
+                          className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-white px-2 py-0.5 rounded bg-slate-800"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Cancelar edición</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {itemError && (
+                    <div className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-300 text-xs rounded-lg">
+                      ⚠️ {itemError}
+                    </div>
+                  )}
+
+                  {/* Sub-fila 1: Insumo + Código Barras + INVIMA + Fabricante */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <div className="sm:col-span-5">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Insumo / Material <span className="text-red-400">*</span>
+                      </label>
+                      <div className="flex items-stretch gap-1.5">
+                        <div className="flex-1 min-w-0">
+                          <InsumoSearchSelect
+                            materials={materials}
+                            value={draft.material_id}
+                            onChange={(matId, found) => applyMaterialToDraft(matId, found)}
+                            onCreateNew={(query) => openCrearInsumo(query)}
+                            placeholder="Buscar o crear insumo..."
                           />
-                          <span>Cumple inspección física</span>
-                        </label>
-
-                        {rows.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => setRows((prev) => prev.filter((_, i) => i !== idx))}
-                            className="text-xs text-red-400 hover:text-red-300 px-2 py-0.5 rounded hover:bg-red-500/10"
-                            title="Eliminar fila"
-                          >
-                            ✕ Quitar
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Sub-fila 1: Insumo + Código Barras + INVIMA + Fabricante */}
-                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                      <div className="sm:col-span-5">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Insumo / Material <span className="text-red-400">*</span>
-                        </label>
-                        <div className="flex items-stretch gap-1.5">
-                          <div className="flex-1 min-w-0">
-                            <InsumoSearchSelect
-                              materials={materials}
-                              value={row.material_id}
-                              onChange={(matId, found) => applyMaterialToRow(idx, matId, found)}
-                              onCreateNew={(query) => openCrearInsumo(idx, query)}
-                              placeholder="Buscar o crear insumo..."
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => openCrearInsumo(idx)}
-                            title="Registrar nuevo insumo en el catálogo"
-                            className="shrink-0 px-2.5 bg-slate-800 hover:bg-sky-600/25 border border-slate-700 hover:border-sky-500/50 text-sky-400 rounded-lg text-sm font-bold transition-colors"
-                          >
-                            +
-                          </button>
                         </div>
-                      </div>
-
-                      <div className="sm:col-span-3">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Código de Barras (EAN / GS1)
-                        </label>
-                        <input
-                          type="text"
-                          value={row.codigo_barras}
-                          onChange={(e) => updateRow(idx, 'codigo_barras', e.target.value)}
-                          placeholder="Ej: 7701234567890"
-                          className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white placeholder-slate-600"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Reg. Sanitario INVIMA
-                        </label>
-                        <input
-                          type="text"
-                          value={row.registro_sanitario}
-                          onChange={(e) => updateRow(idx, 'registro_sanitario', e.target.value)}
-                          placeholder="2023DM-0021..."
-                          className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
-                        />
-                      </div>
-
-                      <div className="sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Fabricante / Marca
-                        </label>
-                        <input
-                          type="text"
-                          value={row.laboratorio_fabricante}
-                          onChange={(e) => updateRow(idx, 'laboratorio_fabricante', e.target.value)}
-                          placeholder="Ej: 3M, Septodont"
-                          className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
-                        />
+                        <button
+                          type="button"
+                          onClick={() => openCrearInsumo()}
+                          title="Registrar nuevo insumo en el catálogo"
+                          className="shrink-0 px-2.5 bg-slate-800 hover:bg-sky-600/25 border border-slate-700 hover:border-sky-500/50 text-sky-400 rounded-lg text-sm font-bold transition-colors"
+                        >
+                          +
+                        </button>
                       </div>
                     </div>
 
-                    {/* Sub-fila 2: Lote + Fechas + Presentación + Almacenamiento */}
-                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Nº Lote {row.requiere_lote && <span className="text-red-400">*</span>}
-                        </label>
-                        <input
-                          type="text"
-                          value={row.numero_lote}
-                          onChange={(e) => updateRow(idx, 'numero_lote', e.target.value.toUpperCase())}
-                          placeholder="Ej: LOT-26A"
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white uppercase placeholder-slate-600"
-                        />
-                      </div>
-
-                      <div className="col-span-1 sm:col-span-3">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Fecha Vencimiento {row.requiere_vencimiento && <span className="text-red-400">*</span>}
-                        </label>
-                        <input
-                          type="date"
-                          value={row.fecha_vencimiento}
-                          onChange={(e) => updateRow(idx, 'fecha_vencimiento', e.target.value)}
-                          className={`w-full px-2.5 py-1.5 bg-slate-900 border rounded-lg text-xs text-white ${
-                            vtoEval?.nivel === 'vencido'
-                              ? 'border-red-500 text-red-300'
-                              : vtoEval?.nivel === 'critico'
-                              ? 'border-orange-500 text-orange-300'
-                              : 'border-slate-700'
-                          }`}
-                        />
-                      </div>
-
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          F. Fabricación
-                        </label>
-                        <input
-                          type="date"
-                          value={row.fecha_fabricacion}
-                          onChange={(e) => updateRow(idx, 'fecha_fabricacion', e.target.value)}
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                        />
-                      </div>
-
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Presentación
-                        </label>
-                        <input
-                          type="text"
-                          value={row.presentacion}
-                          onChange={(e) => updateRow(idx, 'presentacion', e.target.value)}
-                          placeholder="Caja x 50, Jeringa..."
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
-                        />
-                      </div>
-
-                      <div className="col-span-2 sm:col-span-3">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Condición Almacenamiento
-                        </label>
-                        <select
-                          value={row.condiciones_almacenamiento}
-                          onChange={(e) =>
-                            updateRow(idx, 'condiciones_almacenamiento', e.target.value as CondicionAlmacenamiento)
-                          }
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                        >
-                          {Object.entries(CONDICION_ALMACENAMIENTO_LABELS).map(([k, label]) => (
-                            <option key={k} value={k}>
-                              {label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                    <div className="sm:col-span-3">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Código de Barras (EAN / GS1)
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.codigo_barras}
+                        onChange={(e) => updateDraft('codigo_barras', e.target.value)}
+                        placeholder="Ej: 7701234567890"
+                        className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white placeholder-slate-600"
+                      />
                     </div>
 
-                    {/* Sub-fila 3: Cantidades, Costos, Descuento, IVA, Precio Venta y Total */}
-                    <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end pt-1">
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Cantidad <span className="text-red-400">*</span>
-                        </label>
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0.01"
-                          required
-                          value={row.cantidad}
-                          onChange={(e) => updateRow(idx, 'cantidad', parseFloat(e.target.value) || 0)}
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-bold text-white text-right"
-                        />
-                      </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Reg. Sanitario INVIMA
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.registro_sanitario}
+                        onChange={(e) => updateDraft('registro_sanitario', e.target.value)}
+                        placeholder="2023DM-0021..."
+                        className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
+                      />
+                    </div>
 
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Costo Unit. (COP) <span className="text-red-400">*</span>
-                        </label>
-                        <input
-                          type="number"
-                          step="1"
-                          min="0"
-                          required
-                          value={row.costo_unitario}
-                          onChange={(e) => updateRow(idx, 'costo_unitario', parseFloat(e.target.value) || 0)}
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white text-right"
-                        />
-                      </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Fabricante / Marca
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.laboratorio_fabricante}
+                        onChange={(e) => updateDraft('laboratorio_fabricante', e.target.value)}
+                        placeholder="Ej: 3M, Septodont"
+                        className="w-full px-2.5 py-2 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
+                      />
+                    </div>
+                  </div>
 
-                      <div className="col-span-1 sm:col-span-1">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          Desc %
-                        </label>
-                        <input
-                          type="number"
-                          step="0.5"
-                          min="0"
-                          max="100"
-                          value={row.descuento_porcentaje}
-                          onChange={(e) =>
-                            updateRow(idx, 'descuento_porcentaje', parseFloat(e.target.value) || 0)
-                          }
-                          className="w-full px-2 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right"
-                        />
-                      </div>
+                  {/* Sub-fila 2: Lote + Fechas + Presentación + Almacenamiento */}
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5">
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Nº Lote {draft.requiere_lote && <span className="text-red-400">*</span>}
+                      </label>
+                      <input
+                        ref={loteInputRef}
+                        type="text"
+                        value={draft.numero_lote}
+                        onChange={(e) => updateDraft('numero_lote', e.target.value.toUpperCase())}
+                        placeholder="Ej: LOT-26A"
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white uppercase placeholder-slate-600"
+                      />
+                    </div>
 
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          IVA (%)
-                        </label>
-                        <select
-                          value={row.iva_porcentaje}
-                          onChange={(e) => updateRow(idx, 'iva_porcentaje', parseFloat(e.target.value) || 0)}
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
-                        >
-                          <option value={0}>0% (Exento / Excluido)</option>
-                          <option value={5}>5% (Tarifa reducida)</option>
-                          <option value={19}>19% (Tarifa general)</option>
-                        </select>
-                      </div>
+                    <div className="col-span-1 sm:col-span-3">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Fecha Vencimiento {draft.requiere_vencimiento && <span className="text-red-400">*</span>}
+                      </label>
+                      <input
+                        type="date"
+                        value={draft.fecha_vencimiento}
+                        onChange={(e) => updateDraft('fecha_vencimiento', e.target.value)}
+                        className={`w-full px-2.5 py-1.5 bg-slate-900 border rounded-lg text-xs text-white ${
+                          vtoEval?.nivel === 'vencido'
+                            ? 'border-red-500 text-red-300'
+                            : vtoEval?.nivel === 'critico'
+                            ? 'border-orange-500 text-orange-300'
+                            : 'border-slate-700'
+                        }`}
+                      />
+                    </div>
 
-                      <div className="col-span-1 sm:col-span-2">
-                        <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
-                          P. Venta Ref. (Opc.)
-                        </label>
-                        <input
-                          type="number"
-                          step="100"
-                          min="0"
-                          value={row.precio_venta_sugerido}
-                          onChange={(e) => updateRow(idx, 'precio_venta_sugerido', e.target.value)}
-                          placeholder="Opcional"
-                          className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white text-right placeholder-slate-600"
-                        />
-                      </div>
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        F. Fabricación
+                      </label>
+                      <input
+                        type="date"
+                        value={draft.fecha_fabricacion}
+                        onChange={(e) => updateDraft('fecha_fabricacion', e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                      />
+                    </div>
 
-                      <div className="col-span-1 sm:col-span-3">
-                        <div className="px-3 py-1.5 bg-slate-900/90 border border-slate-800 rounded-lg text-right">
-                          <span className="block text-[10px] text-slate-500">
-                            Total Línea {linea.iva > 0 ? `(IVA ${fmtCOP(linea.iva)})` : '(Sin IVA)'}
-                          </span>
-                          <span className="text-sm font-bold font-mono text-emerald-400">
-                            {fmtCOP(linea.total)}
-                          </span>
-                        </div>
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Presentación
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.presentacion}
+                        onChange={(e) => updateDraft('presentacion', e.target.value)}
+                        placeholder="Caja x 50, Jeringa..."
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white placeholder-slate-600"
+                      />
+                    </div>
+
+                    <div className="col-span-2 sm:col-span-3">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Condición Almacenamiento
+                      </label>
+                      <select
+                        value={draft.condiciones_almacenamiento}
+                        onChange={(e) =>
+                          updateDraft('condiciones_almacenamiento', e.target.value as CondicionAlmacenamiento)
+                        }
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                      >
+                        {Object.entries(CONDICION_ALMACENAMIENTO_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Sub-fila 3: Cantidades, Costos, Descuento, IVA, Precio Venta, Total y Botón Agregar */}
+                  <div className="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end pt-1">
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Cantidad <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        value={draft.cantidad}
+                        onChange={(e) => updateDraft('cantidad', parseFloat(e.target.value) || 0)}
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-bold text-white text-right"
+                      />
+                    </div>
+
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Costo Unit. (COP) <span className="text-red-400">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        value={draft.costo_unitario}
+                        onChange={(e) => updateDraft('costo_unitario', parseFloat(e.target.value) || 0)}
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white text-right"
+                      />
+                    </div>
+
+                    <div className="col-span-1 sm:col-span-1">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        Desc %
+                      </label>
+                      <input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        max="100"
+                        value={draft.descuento_porcentaje}
+                        onChange={(e) =>
+                          updateDraft('descuento_porcentaje', parseFloat(e.target.value) || 0)
+                        }
+                        className="w-full px-2 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white text-right"
+                      />
+                    </div>
+
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        IVA (%)
+                      </label>
+                      <select
+                        value={draft.iva_porcentaje}
+                        onChange={(e) => updateDraft('iva_porcentaje', parseFloat(e.target.value) || 0)}
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                      >
+                        <option value={0}>0% (Exento / Excluido)</option>
+                        <option value={5}>5% (Tarifa reducida)</option>
+                        <option value={19}>19% (Tarifa general)</option>
+                      </select>
+                    </div>
+
+                    <div className="col-span-1 sm:col-span-2">
+                      <label className="block text-[10px] font-medium text-slate-400 mb-1 uppercase">
+                        P. Venta Ref. (Opc.)
+                      </label>
+                      <input
+                        type="number"
+                        step="100"
+                        min="0"
+                        value={draft.precio_venta_sugerido}
+                        onChange={(e) => updateDraft('precio_venta_sugerido', e.target.value)}
+                        placeholder="Opcional"
+                        className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono text-white text-right placeholder-slate-600"
+                      />
+                    </div>
+
+                    <div className="col-span-1 sm:col-span-3">
+                      <div className="px-3 py-1.5 bg-slate-900/90 border border-slate-800 rounded-lg text-right">
+                        <span className="block text-[10px] text-slate-500">
+                          Total Línea {linea.iva > 0 ? `(IVA ${fmtCOP(linea.iva)})` : '(Sin IVA)'}
+                        </span>
+                        <span className="text-sm font-bold font-mono text-emerald-400">
+                          {fmtCOP(linea.total)}
+                        </span>
                       </div>
                     </div>
                   </div>
-                )
-              })}
+
+                  {/* Barra de acción para agregar ítem a la tabla inferior */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                    <div className="text-[11px] text-slate-400">
+                      {itemSuccessMsg ? (
+                        <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{itemSuccessMsg}</span>
+                        </span>
+                      ) : (
+                        <span>
+                          Al agregar el ítem, se acumula en la tabla inferior y este formulario queda limpio para el siguiente insumo.
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleAddOrUpdateDraft}
+                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-white text-xs font-bold rounded-xl shadow-lg transition-all ${
+                        editingIndex !== null
+                          ? 'bg-sky-600 hover:bg-sky-500 shadow-sky-600/20'
+                          : 'bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/20'
+                      }`}
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>
+                        {editingIndex !== null
+                          ? `Guardar cambios del ítem #${editingIndex + 1}`
+                          : 'Agregar Ítem a la Recepción'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )
+            })()}
+
+            {/* TABLA COMPACTA DE ÍTEMS ACUMULADOS EN ESTA RECEPCIÓN */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h5 className="text-xs font-bold text-slate-300 flex items-center gap-2">
+                  <span>Ítems agregados a esta recepción</span>
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[11px]">
+                    {items.length}
+                  </span>
+                </h5>
+                {items.length > 0 && (
+                  <span className="text-[11px] text-slate-500">
+                    Haz clic en ✏️ para editar un ítem arriba o 🗑️ para quitarlo
+                  </span>
+                )}
+              </div>
+
+              {items.length === 0 ? (
+                <div className="py-6 px-4 text-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-xs text-slate-500">
+                  Aún no has agregado ítems a la lista. Diligencia el formulario de arriba y haz clic en{' '}
+                  <strong className="text-emerald-400">Agregar Ítem a la Recepción</strong> para sumar ítems uno debajo del otro.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs text-slate-300">
+                    <thead className="bg-slate-950 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="px-3 py-2 text-center w-9">#</th>
+                        <th className="px-3 py-2">Insumo / Código</th>
+                        <th className="px-3 py-2">Lote / Vencimiento</th>
+                        <th className="px-3 py-2 text-center">Estado</th>
+                        <th className="px-3 py-2 text-right">Cant.</th>
+                        <th className="px-3 py-2 text-right">Costo Unit.</th>
+                        <th className="px-3 py-2 text-center">IVA</th>
+                        <th className="px-3 py-2 text-right">Total Línea</th>
+                        <th className="px-3 py-2 text-right w-20">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {items.map((it, idx) => {
+                        const mat = materials.find((m) => m.id === it.material_id)
+                        const linea = calcLinea(it)
+                        const vtoEval = it.fecha_vencimiento ? evaluarVencimiento(it.fecha_vencimiento) : null
+                        const isBeingEdited = editingIndex === idx
+
+                        return (
+                          <tr
+                            key={`${it.material_id}-${it.numero_lote}-${idx}`}
+                            className={
+                              isBeingEdited
+                                ? 'bg-sky-500/10'
+                                : 'hover:bg-slate-800/30 transition-colors'
+                            }
+                          >
+                            <td className="px-3 py-2.5 text-center font-mono text-slate-500 font-bold">
+                              {idx + 1}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] font-bold border ${getBadgeClassPorCodigo(
+                                    mat?.codigo,
+                                    mat?.tipo_item
+                                  )}`}
+                                >
+                                  {mat?.codigo || '—'}
+                                </span>
+                                <span className="font-medium text-white">
+                                  {mat?.nombre || 'Insumo'}
+                                </span>
+                              </div>
+                              {(it.registro_sanitario || it.laboratorio_fabricante) && (
+                                <p className="text-[10px] text-slate-500 mt-0.5">
+                                  {[it.registro_sanitario, it.laboratorio_fabricante, it.presentacion]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </p>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 whitespace-nowrap">
+                              <span className="font-mono font-bold text-slate-200">
+                                {it.numero_lote || 'SIN-LOTE'}
+                              </span>
+                              {it.fecha_vencimiento && (
+                                <div className="flex items-center gap-1.5 mt-0.5">
+                                  <span className="text-[10px] font-mono text-slate-400">
+                                    {it.fecha_vencimiento.split('-').reverse().join('/')}
+                                  </span>
+                                  {vtoEval && (
+                                    <span
+                                      className={`px-1 py-0.5 rounded text-[9px] font-bold border ${vtoEval.badgeClass}`}
+                                    >
+                                      {vtoEval.label}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                              {it.cumple_especificaciones ? (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/25">
+                                  Aprobado
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                                  Cuarentena
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-white">
+                              {it.cantidad}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-slate-300">
+                              {fmtCOP(it.costo_unitario)}
+                            </td>
+                            <td className="px-3 py-2.5 text-center font-mono text-slate-400">
+                              {it.iva_porcentaje}%
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono font-bold text-emerald-400 whitespace-nowrap">
+                              {fmtCOP(linea.total)}
+                            </td>
+                            <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditItem(idx)}
+                                  className="p-1.5 text-slate-400 hover:text-sky-400 hover:bg-sky-500/10 rounded-lg transition-colors"
+                                  title="Editar este ítem arriba"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveItem(idx)}
+                                  className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                                  title="Quitar ítem"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1262,12 +1511,14 @@ export default function ModalRecepcionNormativa({
       {/* SUB-MODAL: CREACIÓN RÁPIDA DE NUEVO INSUMO EN CATÁLOGO (Atajo Alt+N / F2) */}
       <CrearInsumoRapidoModal
         isOpen={nuevoInsumoModal.open}
-        onClose={() => setNuevoInsumoModal({ open: false, targetRowIdx: 0 })}
+        onClose={() => setNuevoInsumoModal({ open: false })}
         onCreated={handleInsumoCreated}
         categorias={categorias}
         unidades={unidades}
         initialData={nuevoInsumoModal.initialData}
-        targetRowLabel={`fila #${nuevoInsumoModal.targetRowIdx + 1}`}
+        targetRowLabel={
+          editingIndex !== null ? `ítem #${editingIndex + 1}` : `ítem #${items.length + 1}`
+        }
       />
     </div>
   )
